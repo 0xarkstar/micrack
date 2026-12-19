@@ -4,11 +4,13 @@
 
 MicRack은 Windows 10·11 x64용 마이크 효과 앱입니다. 헤드셋 마이크에 잡음 억제, 게이트, 리미터 등을 적용하고 디스코드와 게임에서 **같은 마이크**를 선택합니다. Windows의 마이크 입력 경로에 스트림 효과(SFX APO)를 직접 등록합니다. 커널 드라이버는 없습니다.
 
-[![MicRack 한국어 소개 영상 보기](media/MicRack-ko.jpg)](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-ko.mp4)
+**소리를 켜고 첫 4초를 들어 보세요.** 같은 합성음에 저역 차단 효과를 적용하기 전과 후를 비교합니다.
 
-[한국어 소개 영상 보기](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-ko.mp4) · 22초 · 1080p · 16:9 가로 MP4
+https://github.com/user-attachments/assets/ebb7c4e2-fcf0-4a56-a29d-592093d1ca0e
 
-3D로 연출한 영상입니다. 합성음을 사용했으며 실제 마이크로 녹음한 소리는 포함하지 않았습니다.
+[한국어 MP4 원본 다운로드](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-ko.mp4) · [영상 표지](media/MicRack-ko.jpg) · 22초 · 1080p · 16:9
+
+3D로 연출한 영상이며 실제 마이크 녹음은 포함하지 않았습니다.
 
 **서명과 Windows 실기기 검증이 끝나지 않은 개발판입니다.** 헤드폰으로만 미리 들을 때는 등록이 필요 없습니다.
 

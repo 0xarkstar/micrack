@@ -4,11 +4,13 @@
 
 MicRack applies noise reduction, gating, limiting and other effects to your microphone on Windows 10 and 11 x64. Select **the same microphone** in Discord and your games. MicRack registers a Windows stream effect (SFX APO) directly on the microphone’s capture path. It uses no kernel driver.
 
-[![Watch the MicRack introduction in English](media/MicRack-en.jpg)](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-en.mp4)
+**Unmute the player and listen to the first four seconds.** You’ll hear the same synthesized sound before and after the low-cut filter.
 
-[Watch the English introduction](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-en.mp4) · 22 seconds · 1080p · 16:9 landscape MP4
+https://github.com/user-attachments/assets/c44a4659-d98b-4855-8859-4705ae4ebc82
 
-This 3D animation uses synthesized audio. It contains no live microphone recordings.
+[Download the original English MP4](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-en.mp4) · [Video cover](media/MicRack-en.jpg) · 22 seconds · 1080p · 16:9
+
+This 3D animation contains no live microphone recordings.
 
 **This unsigned development build has yet to be tested on Windows hardware.** You can preview effects in headphones without registering the APO.
 

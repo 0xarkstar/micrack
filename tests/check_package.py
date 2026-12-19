@@ -1,6 +1,7 @@
 """Inspect the shipped binaries on a non-Windows build machine."""
 
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -57,8 +58,13 @@ with zipfile.ZipFile(sys.argv[1]) as package:
         exports = subprocess.check_output(["objdump", "-p", "build/MicRackAPO.dll"], text=True)
         for symbol in ("DllGetClassObject", "DllCanUnloadNow"):
             check(symbol in exports, f"APO missing {symbol}")
+        players = set()
         for readme, lang in (("README.md", "ko"), ("README.en.md", "en")):
             page = package.read(readme).decode("utf-8")
+            # GitHub renders a video player for a bare attachment URL in its own paragraph.
+            urls = re.findall(r"(?<=\n\n)https://github\.com/user-attachments/assets/[0-9a-f-]{36}(?=\n\n)", page)
+            check(len(urls) == 1 and urls[0] not in players, f"Missing or duplicate inline video in {readme}")
+            players.add(urls[0])
             cover = f"media/MicRack-{lang}.jpg"
             video = Path(f"media/MicRack-{lang}.mp4")
             check(f"]({cover})" in page and cover in wanted, f"Missing cover in {readme}")
