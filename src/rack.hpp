@@ -30,6 +30,8 @@ class Plugin {
     vst::Effect* effect = nullptr;
     std::unique_ptr<vst3::Effect> modern;
     bool running = false;
+    // Query plug-ins on the control thread at load/start, never while processing.
+    uint32_t delay = 0;
 
     static intptr_t callback(vst::Effect* e, int32_t op, int32_t index,
                              intptr_t value, void* data, float) {
@@ -94,7 +96,9 @@ public:
     Error load(const vst3::Path::value_type* path) {
         if (vst3::matches(path)) {
             modern = std::make_unique<vst3::Effect>();
-            return modern->load(path, rate, block);
+            auto result = modern->load(path, rate, block);
+            if (result == Error::ok) delay = modern->latencySamples();
+            return result;
         }
 #ifdef _WIN32
         module = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -116,10 +120,12 @@ public:
             return Error::format;
         call(vst::sampleRate, 0, 0, nullptr, rate);
         call(vst::blockSize, 0, block);
+        delay = std::max(0, effect->latency);
         return Error::ok;
     }
 
     vst3::Effect* vst3Effect() const { return modern.get(); }
+    uint32_t latencySamples() const { return delay; }
     bool failed() const { return modern && modern->failed; }
     bool hasEditor() const {
         if (!modern) return effect->flags & vst::hasEditor;
@@ -139,11 +145,16 @@ public:
     }
 
     void activate(bool enable) {
-        if (modern) return modern->activate(enable);
+        if (modern) {
+            modern->activate(enable);
+            if (enable && !failed()) delay = modern->latencySamples();
+            return;
+        }
         if (running == enable) return;
         if (enable) {
             call(vst::power, 0, 1);
             call(vst::start);
+            delay = std::max(0, effect->latency);
         } else {
             call(vst::stop);
             call(vst::power);
@@ -179,6 +190,14 @@ struct Rack {
     std::atomic<float> gain{1};
     std::atomic<bool> dry{false};
     std::atomic<float> inputPeak{0}, outputPeak{0};
+
+    uint64_t latencySamples() const {
+        uint64_t samples = 0;
+        if (!dry)
+            for (const auto& fx : plugins)
+                if (!fx->bypass) samples += fx->latencySamples();
+        return samples;
+    }
 
     bool failed() const {
         if (dry) return false;

@@ -5,6 +5,45 @@
 
 using namespace mic;
 
+static void checkDelay(MonitorQueue& queue) {
+    Rack rack;
+    float in[960]{}, out[480];
+    // 100 ns capture timestamps, a 30 MHz counter, and a long system uptime.
+    constexpr uint64_t first = 30000000000000ULL;
+    constexpr int64_t now = (first + 150000) * 3;
+    constexpr int64_t frequency = 30000000;
+    auto read = [&](MonitorMode mode = MonitorMode::dry, float gain = 1) {
+        return queue.read(out, 1, 240, 240, mode, gain);
+    };
+    assert(!read(MonitorMode::off));
+    queue.process(rack, in, 1, 240, nullptr, true, first);
+    assert(!read()); // priming
+    queue.process(rack, in, 1, 720, nullptr, true, first + 50000);
+    auto stamp = read();
+    assert(stamp == first);
+    assert(MonitorQueue::delayUs(stamp, now, frequency, 240) == 20000);
+    assert(MonitorQueue::delayUs(stamp, now, frequency, 1) == 15021);
+    assert(read(MonitorMode::wet) == first + 50000);
+    assert(read() == first + 100000); // partway through the second packet
+    assert(!queue.read(out, 1, 480, 240, MonitorMode::dry, 1)); // partial underrun
+    assert(!read(MonitorMode::off));
+
+    assert(!MonitorQueue::delayUs(0, now, frequency, 240));
+    assert(!MonitorQueue::delayUs(first, now, 0, 240));
+    assert(!MonitorQueue::delayUs(first, 0, frequency, 240));
+    assert(!MonitorQueue::delayUs(first + 150001, now, frequency, 240));
+    assert(!MonitorQueue::delayUs(first - 10000000, now, frequency, 0));
+    queue.process(rack, in, 1, 960, nullptr, true, 0);
+    assert(!read() && !read()); // invalid packet timestamps stay invalid at every offset
+    assert(!read(MonitorMode::off));
+    queue.process(rack, in, 1, 240, nullptr, true, first);
+    queue.process(rack, in, 1, 240, nullptr, false, first + 50000);
+    queue.process(rack, in, 1, 720, nullptr, true, first + 100000);
+    assert(!read() && !read()); // both sides of the mute cutoff
+    assert(read() == first + 100000);
+    assert(!read(MonitorMode::wet, 0));
+}
+
 // Compare with a single pass through a second, stateful filter. Reprocessing
 // for the headphones would change the filter history in subsequent packets.
 #ifdef _WIN32
@@ -127,5 +166,6 @@ int main(int argc, char** argv) {
     headset.process(rack, input, 1, 960, &main);
     headset.read(phones, 2, 480, 480, MonitorMode::wet, 1);
     assert(phones[0] == -0.25f && phones[959] == -0.25f);
-    std::puts("PASS: VST2 + VST3, standalone/dual monitoring, live switch, mute, gain, mono, independent clocks and recovery");
+    checkDelay(monitor);
+    std::puts("PASS: VST2 + VST3, standalone/dual monitoring, live switch, mute, gain, mono, clocks, recovery and delay");
 }

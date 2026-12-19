@@ -410,6 +410,7 @@ class Effect final : public Borrowed<Handler> {
 
 public:
     std::atomic<bool> failed{false};
+    uint32_t latencySamples() const { return processor ? processor->getLatencySamples() : 0; }
     ~Effect() { unloadClass(); }
     Error load(const Path& path, int rate, int block) {
         auto status = module.open(binary(path));

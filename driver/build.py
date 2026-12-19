@@ -72,9 +72,12 @@ def build():
         inf = (ROOT / "driver/MicRackAudio.inf").read_text(encoding="ascii")
         archive.writestr("MicRackAudio.inf", inf.replace("\n", "\r\n").encode("ascii"))
         archive.write(ROOT / "driver/README.md", "README.md")
+        archive.write(ROOT / "driver/README.en.md", "README.en.md")
         archive.write(ROOT / "LICENSE", "LICENSE")
     with ZipFile(bundle) as archive:
-        if (archive.testzip() or len(archive.filelist) != 5
+        if (archive.testzip() or len(archive.filelist) != 6
+                or archive.read("README.md") != (ROOT / "driver/README.md").read_bytes()
+                or archive.read("README.en.md") != (ROOT / "driver/README.en.md").read_bytes()
                 or archive.read("LICENSE") != (ROOT / "LICENSE").read_bytes()):
             raise ValueError("Invalid driver bundle")
     print(f"Unsigned development build: {bundle}")

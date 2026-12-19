@@ -1,10 +1,10 @@
 CXX ?= clang++
 ZIG ?= zig
-COMMON = -std=c++17 -Isrc -Wall -Wextra -Werror -O2
+COMMON = -std=c++17 -Isrc -Iplugins -Wall -Wextra -Werror -O2
 TEST = $(COMMON) -DNDEBUG -fsanitize=undefined -fno-sanitize-recover=all
 WIN = $(ZIG) c++ -target x86_64-windows-gnu $(COMMON) -s -DUNICODE -D_UNICODE -DNOMINMAX
 GUI = -municode -Wl,--subsystem,windows -lole32 -lcomdlg32 -luuid -lcomctl32 -lavrt -luser32 -lgdi32
-HEADERS = src/rack.hpp src/queue.hpp src/monitor.hpp src/vst2.hpp src/vst3.hpp src/vst3_abi.hpp
+HEADERS = src/rack.hpp src/queue.hpp src/monitor.hpp src/voice_chain.hpp src/vst2.hpp src/vst3.hpp src/vst3_abi.hpp
 MODULES = build/lowcut.dylib build/non_plugin.dylib build/unsupported.dylib build/sidechain.dylib
 APP = build/MicRack.exe
 DLL = build/MicRack-LowCut.dll
@@ -12,7 +12,16 @@ VST3 = build/MicRack-Gain.vst3
 VST3_MODULES = build/MicRack-Gain-test.vst3 build/non_plugin.dylib build/vst3_fault.vst3
 BUNDLE = dist/MicRack-win-x64.zip
 
-.PHONY: all test windows package driver
+FX_NAMES = Limit Clean Gate Tune Echo Space
+FX_HEADERS = plugins/model.hpp plugins/params.hpp plugins/dynamics.hpp plugins/clean.hpp plugins/tune.hpp plugins/space.hpp
+FX2 = $(foreach fx,$(FX_NAMES),build/MicRack-$(fx).dll)
+FX3 = $(foreach fx,$(FX_NAMES),build/MicRack-$(fx).vst3)
+FX_TEST = $(foreach fx,$(FX_NAMES),build/native-$(fx).dylib build/native-$(fx).vst3)
+FX_CHECKS = build/dynamics_test build/clean_test build/tune_test build/space_test
+FX_DOCS = EFFECTS.md EFFECTS.en.md
+FX_BUNDLE = dist/MicRack-FX-win-x64.zip
+
+.PHONY: all test windows package driver effects test-effects
 all: test package
 
 build dist:
@@ -35,7 +44,22 @@ build/vst3_fault.vst3: tests/vst3_fault.cpp src/vst3_abi.hpp | build
 
 build/cable_test: driver/cable.hpp
 
-test: build/rack_test build/queue_test build/cable_test build/monitor_test build/monitor_jitter_test build/vst3_test $(MODULES) $(VST3_MODULES)
+build/native-%.dylib: plugins/legacy.cpp src/vst2.hpp $(FX_HEADERS) | build
+	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< -o $@
+
+build/native-%.vst3: plugins/modern.cpp src/vst3_abi.hpp $(FX_HEADERS) | build
+	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< -o $@
+
+$(FX_CHECKS): $(FX_HEADERS)
+
+test-effects: $(FX_CHECKS) build/suite_test $(FX_TEST)
+	build/dynamics_test
+	build/clean_test
+	build/tune_test
+	build/space_test
+	build/suite_test "$(abspath build)"
+
+test: test-effects build/rack_test build/queue_test build/cable_test build/monitor_test build/monitor_jitter_test build/vst3_test $(MODULES) $(VST3_MODULES)
 	build/rack_test $(foreach lib,$(MODULES),"$(abspath $(lib))")
 	build/queue_test
 	build/cable_test
@@ -58,10 +82,20 @@ $(VST3): src/vst3_gain.cpp src/vst3_abi.hpp | build
 build/VST3-LICENSE.txt: src/vst3_abi.hpp | build
 	sed -n '/^MIT License$$/,/^SOFTWARE\.$$/p' $< > $@
 
-windows: $(APP) $(DLL) $(VST3)
+build/MicRack-%.dll: plugins/legacy.cpp src/vst2.hpp $(FX_HEADERS) | build
+	$(WIN) -DMR_EFFECT=$* -shared $< -luser32 -lgdi32 -lcomctl32 -o $@
 
-package: windows README.md LICENSE build/VST3-LICENSE.txt | dist
-	zip -q -j -X $(BUNDLE) $(APP) $(DLL) $(VST3) build/VST3-LICENSE.txt README.md LICENSE
+build/MicRack-%.vst3: plugins/modern.cpp src/vst3_abi.hpp $(FX_HEADERS) | build
+	$(WIN) -DMR_EFFECT=$* -shared $< -o $@
+
+windows: $(APP) $(DLL) $(VST3) $(FX2) $(FX3)
+
+effects: $(FX2) $(FX3) $(FX_DOCS) LICENSE build/VST3-LICENSE.txt | dist
+	zip -q -j -X $(FX_BUNDLE) $(FX2) $(FX3) $(FX_DOCS) LICENSE build/VST3-LICENSE.txt
+	python3 tests/check_package.py $(FX_BUNDLE) --effects
+
+package: windows effects README.md README.en.md LICENSE build/VST3-LICENSE.txt | dist
+	zip -q -j -X $(BUNDLE) $(APP) $(DLL) $(VST3) $(FX2) $(FX3) $(FX_DOCS) build/VST3-LICENSE.txt README.md README.en.md LICENSE
 	unzip -t $(BUNDLE)
 	python3 tests/check_package.py $(BUNDLE)
 

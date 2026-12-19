@@ -200,12 +200,20 @@ class Stream {
     HANDLE worker = nullptr, monitorWorker = nullptr, quit = nullptr;
     std::wstring inputId, outputId, monitorId;
     std::unique_ptr<MonitorQueue> monitor;
+    LARGE_INTEGER qpcFrequency{};
     HRESULT result = S_OK;
 
     HRESULT playMonitor(Playback& output) {
+        unsigned delay = 0;
         HRESULT hr = output.play([&](float* out, unsigned channels, unsigned frames) {
-            monitor->read(out, channels, frames, output.period, monitorMode.load(), monitorGain.load());
+            auto captured = monitor->read(out, channels, frames, output.period, monitorMode.load(), monitorGain.load());
+            LARGE_INTEGER now;
+            if (captured && QueryPerformanceCounter(&now)) {
+                // Playback::play fills exactly the free space after GetCurrentPadding.
+                delay = MonitorQueue::delayUs(captured, now.QuadPart, qpcFrequency.QuadPart, output.capacity - frames);
+            }
         });
+        monitorDelayUs = SUCCEEDED(hr) && monitorMode != MonitorMode::off && monitorGain > 0 ? delay : 0;
         monitorGaps = monitor->gaps;
         return hr;
     }
@@ -272,7 +280,8 @@ class Stream {
                 if (!frames) break;
                 DWORD flags;
                 BYTE* data;
-                hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+                UINT64 packet100ns = 0;
+                hr = capture->GetBuffer(&data, &frames, &flags, nullptr, monitor ? &packet100ns : nullptr);
                 if (FAILED(hr)) return hr;
                 if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
                 if (captured && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) {
@@ -284,7 +293,11 @@ class Stream {
                     ? nullptr : reinterpret_cast<float*>(data);
                 if (monitorResult == S_OK) {
                     bool enabled = monitorMode != MonitorMode::off && monitorGain > 0;
-                    monitor->process(rack, samples, input.channels, frames, monitorOnly ? nullptr : &queue, enabled);
+                    if (flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR | AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))
+                        packet100ns = 0;
+                    if (!monitor->process(rack, samples, input.channels, frames, monitorOnly ? nullptr : &queue,
+                                          enabled, packet100ns))
+                        monitorDelayUs = 0;
                 } else {
                     rack.process(samples, input.channels, frames, queue);
                 }
@@ -316,6 +329,7 @@ class Stream {
             if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
             CoUninitialize();
         }
+        stream.monitorDelayUs = 0;
         if (monitoring || stream.outputId.empty()) stream.monitorResult = FAILED(hr) ? hr : S_FALSE;
         if (!monitoring) {
             stream.result = hr;
@@ -331,6 +345,7 @@ public:
     std::atomic<float> monitorGain{0.25f};
     std::atomic<HRESULT> monitorResult{S_FALSE};
     std::atomic<unsigned> monitorGaps{0};
+    std::atomic<unsigned> monitorDelayUs{0};
     explicit Stream(Rack& rack) : rack(rack) {}
     ~Stream() { stop(); }
     bool active() const { return worker != nullptr; }
@@ -346,6 +361,7 @@ public:
         ready = false;
         monitorResult = S_FALSE;
         monitorGaps = 0;
+        monitorDelayUs = 0;
         if (!headphones.empty()) {
             if (headphones == out) {
                 monitorResult = E_INVALIDARG;
@@ -358,6 +374,7 @@ public:
                 }
             }
         }
+        if (monitor && !QueryPerformanceFrequency(&qpcFrequency)) qpcFrequency.QuadPart = 0;
         quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!quit) {
             HRESULT hr = HRESULT_FROM_WIN32(GetLastError());

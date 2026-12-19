@@ -1,5 +1,6 @@
 #include "wasapi.hpp"
 #include "editor.hpp"
+#include "voice_chain.hpp"
 #include <commdlg.h>
 #include <cwchar>
 #include <shobjidl.h>
@@ -54,6 +55,17 @@ class App {
             else info = L"듣는 중";
         }
         label(MONITOR_STATE, info);
+        double fx = rack.latencySamples() * 1000.0 / rate;
+        unsigned us = stream.monitorDelayUs.load();
+        wchar_t delay[120]{};
+        if (us && stream.ready && stream.monitorResult == S_OK && stream.monitorGain > 0 &&
+            stream.monitorMode != MonitorMode::off && (stream.monitorMode == MonitorMode::dry || !rack.failed())) {
+            double listen = us / 1000.0 + (stream.monitorMode == MonitorMode::wet ? fx : 0.0);
+            std::swprintf(delay, 120, L"효과 지연 %.1f ms  ·  예상 듣기 지연 %.1f ms", fx, listen);
+        } else {
+            std::swprintf(delay, 120, L"효과 지연 %.1f ms  ·  예상 듣기 지연 —", fx);
+        }
+        label(LATENCY_INFO, delay);
     }
 
     void controls() {
@@ -65,17 +77,18 @@ class App {
         bool loop = in && out && ((in->micrack && out->micrack) ||
                     (in->name.find(L"CABLE Output") != std::wstring::npos && cableInput(*out)));
         bool canStart = in && (out || (hp && stream.monitorMode != MonitorMode::off)) && !duplicate && !loop;
-        for (int id : {INPUT_DEVICE, OUTPUT_DEVICE, HEADPHONES, REFRESH_DEVICES, ADD_EFFECT, ADD_BUNDLE})
+        for (int id : {INPUT_DEVICE, OUTPUT_DEVICE, HEADPHONES, REFRESH_DEVICES, ADD_EFFECT,
+                       ADD_BUNDLE, LOAD_VOICE, LOAD_GAME, LOAD_CAFE})
             enable(id, !live);
         enable(LISTEN_MODE, hp != nullptr);
         enable(LISTEN_GAIN, hp != nullptr);
         monitorStatus();
         if (out && out->micrack)
-            label(ROUTE_HINT, L"디스코드·OBS 입력에서 마이크 (MicRack Audio)를 선택하세요.");
+            label(ROUTE_HINT, L"디스코드·게임 입력에서 마이크 (MicRack Audio)를 선택하세요.");
         else if (!out)
-            label(ROUTE_HINT, L"송출하지 않습니다. 아래에서 헤드폰과 듣기 모드를 선택하세요.");
+            label(ROUTE_HINT, L"나만 듣는 모드입니다. 음성 채팅 송출에는 가상 장치가 필요합니다.");
         else if (cableInput(*out))
-            label(ROUTE_HINT, L"디스코드·OBS 입력에서 CABLE Output을 선택하세요.");
+            label(ROUTE_HINT, L"디스코드·게임 입력에서 CABLE Output을 선택하세요.");
         else label(ROUTE_HINT, L"선택한 장치로 직접 재생합니다. 처음에는 음량을 낮추세요.");
         int index = selection(), count = static_cast<int>(rack.plugins.size());
         bool selected = index >= 0 && index < count;
@@ -206,6 +219,26 @@ class App {
         list(static_cast<int>(rack.plugins.size()) - 1);
     }
 
+    void loadVoice(VoicePreset preset) {
+        if (!rack.plugins.empty() &&
+            MessageBoxW(window, L"현재 효과 목록을 선택한 프리셋으로 교체할까요?",
+                        L"MicRack", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+        wchar_t file[32768]{};
+        DWORD length = GetModuleFileNameW(nullptr, file, 32768);
+        if (!length || length >= 32768) { error(L"앱 폴더를 찾지 못했습니다."); return; }
+        auto dir = vst3::Path(file).parent_path();
+        editor.close();
+        auto missing = loadVoiceChain(rack, [&](const char* name) {
+            return dir / (std::string("MicRack-") + name + ".dll");
+        }, preset);
+        if (!missing.empty()) {
+            error((missing.filename().wstring() + L" 효과를 열 수 없습니다. 앱과 동봉된 DLL을 같은 폴더에 풀어 주세요.").c_str());
+            return;
+        }
+        CheckDlgButton(window, BYPASS_ALL, BST_UNCHECKED);
+        list(0);
+    }
+
     void gain(int db) {
         rack.gain = std::pow(10.f, db / 20.f);
         auto value = std::to_wstring(db) + L" dB";
@@ -279,6 +312,7 @@ class App {
         if (id == UNITY) { gain(0); return; }
         if (id == BYPASS_ALL) {
             rack.dry = IsDlgButtonChecked(window, BYPASS_ALL) == BST_CHECKED;
+            monitorStatus();
             return;
         }
         int index = selection();
@@ -296,6 +330,9 @@ class App {
         }
         if (stream.active()) return;
         if (id == REFRESH_DEVICES) { refresh(); return; }
+        if (id == LOAD_GAME) { loadVoice(VoicePreset::game); return; }
+        if (id == LOAD_CAFE) { loadVoice(VoicePreset::cafe); return; }
+        if (id == LOAD_VOICE) { loadVoice(VoicePreset::full); return; }
         if (id == ADD_EFFECT) { add(); return; }
         if (id == ADD_BUNDLE) { bundle(); return; }
         if (!valid) return;

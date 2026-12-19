@@ -23,27 +23,36 @@ def pe(data, dll):
     if not dll:
         subsystem, = struct.unpack_from("<H", data, offset + 24 + 68)
         check(subsystem == 2, "Expected a Windows GUI application")
-        for label in ("입력", "효과 순서", "설정 열기", "시작", "VST3 폴더", "헤드폰 모니터링", "듣기 음량"):
+        for label in ("입력", "효과 순서", "설정 열기", "시작", "VST3 폴더", "헤드폰 모니터링", "듣기 음량",
+                      "음성 체인 불러오기", "게임용 불러오기", "PC방용 불러오기", "예상 듣기 지연"):
             check(label.encode("utf-16-le") in data, f"Missing resource {label}")
 
 
 app, effect, modern = "MicRack.exe", "MicRack-LowCut.dll", "MicRack-Gain.vst3"
 license_name = "VST3-LICENSE.txt"
+effects_only = sys.argv[2:] == ["--effects"]
+documents = ["EFFECTS.md", "EFFECTS.en.md", "LICENSE"]
+effects = ["Limit", "Clean", "Gate", "Tune", "Echo", "Space"]
+binaries = [f"MicRack-{fx}.{suffix}" for fx in effects for suffix in ("dll", "vst3")]
+if not effects_only:
+    binaries += [effect, modern]
+    documents += ["README.md", "README.en.md"]
 with zipfile.ZipFile(sys.argv[1]) as package:
-    check(sorted(package.namelist()) == sorted([app, effect, modern, license_name, "README.md", "LICENSE"]),
-          "Expected app, examples, README, MicRack and VST3 licenses")
-    for name in package.namelist():
-        path = Path(name) if name in ("README.md", "LICENSE") else Path("build") / name
+    wanted = [*binaries, *documents, license_name]
+    if not effects_only:
+        wanted.append(app)
+    check(sorted(package.namelist()) == sorted(wanted), "Unexpected package contents")
+    for name in wanted:
+        path = Path(name) if name in documents else Path("build") / name
         check(package.read(name) == path.read_bytes(), f"Stale file {name}")
-    pe(package.read(app), False)
-    pe(package.read(effect), True)
-    pe(package.read(modern), True)
+    if not effects_only:
+        pe(package.read(app), False)
+    for name in binaries:
+        pe(package.read(name), True)
+        exports = subprocess.check_output(["objdump", "-p", "build/" + name], text=True)
+        symbols = ("GetPluginFactory", "InitDll", "ExitDll") if name.endswith(".vst3") else ("VSTPluginMain",)
+        for symbol in symbols:
+            check(symbol in exports, f"{name} missing entry point {symbol}")
     license_text = package.read(license_name)
     check(b"Steinberg" in license_text and license_text.strip().endswith(b"SOFTWARE."), "Incomplete license")
-
-exports = subprocess.check_output(["objdump", "-p", "build/" + effect], text=True)
-check("VSTPluginMain" in exports, "Plugin entry missing")
-exports = subprocess.check_output(["objdump", "-p", "build/" + modern], text=True)
-for symbol in ("GetPluginFactory", "InitDll", "ExitDll"):
-    check(symbol in exports, f"VST3 entry missing {symbol}")
-print("PASS: ZIP, Korean GUI and monitoring, x64 VST2 / VST3 entry points and VST3 license")
+print(f"PASS: {sys.argv[1]}, {len(binaries)} x64 plug-ins, English/Korean documentation and licenses")
