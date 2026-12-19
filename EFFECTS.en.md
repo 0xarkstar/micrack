@@ -2,20 +2,24 @@
 
 [한국어](EFFECTS.md) · **English**
 
-Six original microphone effects for Windows x64. Each one is available as a VST2 DLL and a VST3 file. The effects run locally without downloading other plug-ins or trained models.
+Six microphone effects for Windows 10 and 11 x64. Use them in MicRack presets or open each effect as a VST2 DLL or VST3 file in another host. The effects run locally without downloading other plug-ins or trained models.
 
-## Get started
+## Get started in MicRack
 
-- **MicRack**. Extract the app ZIP into one folder. With audio stopped, click **음성 체인 불러오기** (Load voice chain). Keep all six DLLs next to the app. MicRack asks before replacing an existing chain and keeps it intact if a plug-in fails to load.
-- **VST2 hosts such as Equalizer APO**. Extract `MicRack-FX-win-x64.zip` to a permanent folder. Add the DLLs in the order below. In Equalizer APO, check that the target device is your microphone, use **Open panel** to adjust the controls, then save your configuration.
-- **VST3 hosts**. Open the matching `.vst3` file and use the host’s parameter controls. Use one format per slot. If Equalizer APO already processes your microphone, avoid applying the same chain a second time in MicRack.
+1. Extract the app ZIP into one folder, keeping all six effect DLLs next to `MicRack.exe`. Select your microphone under **입력** (Input).
+2. For preview only, leave **마이크에 적용** (Apply to microphone) unchecked. Under **헤드폰 모니터링** (Headphone monitoring), select a device and **효과음 듣기** (Processed). Monitoring defaults to off and the monitor volume starts at 25%.
+3. To use effects in Discord or games, follow the [app guide](https://github.com/0xarkstar/micrack/blob/main/README.en.md) to register your microphone once. Check **마이크에 적용** and choose that same microphone in your chat app or game.
+4. Load one of the presets below and press **시작** (Start). **출력 조절** (Output gain) starts at 0 dB. Select an effect and click **설정 열기** (Settings) to adjust it.
 
-## Headset presets
+The APO on the registered microphone processes effects loaded with preset buttons directly. Manually adding any plug-in via **VST 파일** (VST file) or **VST3 폴더** (VST3 folder) moves the entire chain to `MicRack.exe`, even for a bundled effect. Applying that chain to the microphone requires WASAPI RAW support. Without RAW, you can apply presets to your microphone and monitor the processed signal. Switch to preview only to use external VST effects or compare dry and processed audio.
+
+## Choose a preset
 
 - **게임용 불러오기** (Gaming) loads Gate and Limit. Start here for fast monitoring. Raise Gate’s `Thresh` just above the idle noise between words.
 - **PC방용 불러오기** (PC café) puts Clean before Gate and Limit. Compare your normal and quiet voice while typing. If the start of a word disappears, lower Gate’s `Thresh` or Clean’s `Reduce`. Neither effect can reliably isolate another speaker next to you.
+- **음성 체인 불러오기** (Full voice chain) loads the seven slots below. Use **효과 켜기** (Enable) to add Tune, Echo and Space one at a time as needed.
 
-Each preset replaces the current list after confirmation. The seven slots below belong to the full voice chain. All three presets keep the input, output and headphone selections unchanged.
+Press **중지** (Stop) before changing presets. MicRack asks before replacing the current list and keeps it intact if a plug-in fails to load.
 
 ## Voice chain
 
@@ -29,7 +33,9 @@ Each preset replaces the current list after confirmation. The seven slots below 
 | 6 | MicRack-Space | Off | Add room or hall ambience. |
 | 7 | MicRack-Limit | On | Limit final peaks after the effects. |
 
-Start with low headphone volume. Compare **원음 듣기** (Dry) and **효과음 듣기** (Processed) as you speak. Select an effect and click **설정 열기** (Settings) to adjust it. Enable vocal effects one at a time with **효과 켜기** (Enable). The two limiter instances have independent settings.
+The two limiters have independent settings. Start with low headphone volume and compare **원음 듣기** (Dry) and **효과음 듣기** in preview mode as you speak.
+
+Each limiter defaults to a −6 dB threshold and a −1 dB ceiling. Each adds 5 dB to quiet sounds before peak limiting. With both enabled, check background noise between words and use **출력 조절** for the final level.
 
 ## Controls
 
@@ -40,8 +46,12 @@ Start with low headphone volume. Compare **원음 듣기** (Dry) and **효과음
 - **Echo** offers 10–1,500 ms of delay with `Time`. `Feedbck` sets how much audio feeds the next repeat. Turn on `Ping` to alternate repeats between channels, starting on the left. Set the repeat level with `Mix`.
 - Raising **Space**’s `Size` lengthens the decay and softens high frequencies. Use `Mix` to balance the source and the reverb.
 
+## Use another VST host
+
+Extract `MicRack-FX-win-x64.zip` to a permanent folder and add effects in the order shown above. Open `.dll` files in a VST2 host or `.vst3` files in a VST3 host and use the host’s parameter controls. Use one format per slot and avoid applying the same effects twice to one microphone.
+
 ## Latency and testing
 
-At 48 kHz, Clean adds 512 samples (about 10.7 ms) and Tune adds 672 samples (14 ms). Using both adds about 24.7 ms before device and host buffering. The other four effects add no fixed delay to the dry signal.
+At 48 kHz, Clean adds 512 samples (about 10.7 ms) and Tune adds 672 samples (14 ms). Using both adds about 24.7 ms. The other four effects add no fixed delay to the dry signal. Applying external VST effects to the microphone reserves 480 frames (10 ms) in the 48 kHz processing queue. Actual latency depends on device and host buffering.
 
-These preview builds were cross-compiled for Windows x64. Dynamic loading and synthetic signal tests ran on macOS. Real Windows microphones and third-party hosts have yet to be tested. [Source and build instructions](https://github.com/0xarkstar/micrack/blob/main/README.en.md) · [MIT License](LICENSE)
+This is an unsigned development build. Tests on macOS cover dynamic loading, synthetic signals and comparisons of APO and VST preset output. Windows hardware and third-party hosts remain untested. [Source and build instructions](https://github.com/0xarkstar/micrack/blob/main/README.en.md) · [MIT License](LICENSE)

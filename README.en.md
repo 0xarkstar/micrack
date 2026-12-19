@@ -2,98 +2,103 @@
 
 [한국어](README.md) · **English**
 
-**Add VST effects to your headset mic and switch between dry and processed sound in your own headphones.** MicRack is an open-source preview for Windows 10 and 11 x64. It is designed for Discord and in-game voice chat at home or in a PC café, with no external audio interface required. Built-in and USB mics work as inputs too.
+MicRack applies noise reduction, gating, limiting and other effects to your microphone on Windows 10 and 11 x64. Select **the same microphone** in Discord and your games. MicRack registers a Windows stream effect (SFX APO) directly on the microphone’s capture path. It uses no kernel driver.
 
-- **To hear yourself**, you only need a mic and headphones. Local monitoring requires no virtual device or installer.
-- **To send processed audio to teammates**, you need a virtual audio device such as [VB-CABLE](https://vb-audio.com/Cable/). Your game must allow that device as a microphone input.
-- GitHub’s **Code → Download ZIP** contains source files. [Build from source](#build-from-source) or extract a prepared `MicRack-win-x64.zip` into one folder.
+[![Watch the MicRack introduction in English](media/MicRack-en.jpg)](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-en.mp4)
 
-## Start with a headset
+[Watch the English introduction](https://github.com/0xarkstar/micrack/raw/refs/heads/main/media/MicRack-en.mp4) · 22 seconds · 1080p · 16:9 landscape MP4
 
-The app uses Korean labels. The steps below include the labels you will see.
+This 3D animation uses synthesized audio. It contains no live microphone recordings.
 
-1. Turn your headset volume down. Open `MicRack.exe`, choose your headset mic under **입력** (Input) and set **송출** (Output) to **송출 안 함 · 모니터링만** (Monitor only).
-2. Click **게임용 불러오기** (Load Gaming). If your room is noisy, compare **PC방용 불러오기** (Load PC café). Stop audio before switching presets.
-3. Under **헤드폰 모니터링 → 기기** (Headphone monitoring → Device), choose your headset. Select **효과음 듣기** (Processed), then **시작** (Start). Monitoring defaults to off and the monitor volume starts at 25%.
-4. Speak normally and switch between **원음 듣기** (Dry) and **효과음 듣기**. Monitor mode and **듣기 음량** (Monitor volume) affect only your headphones. **꺼짐** (Off) leaves a separate voice chat output running.
+**This unsigned development build has yet to be tested on Windows hardware.** You can preview effects in headphones without registering the APO.
 
-| Preset | Active effects | Added effect latency |
+GitHub’s **Code → Download ZIP** includes the source and both videos in `media/`. [Build from source](#build-from-source) or, if you have `MicRack-win-x64.zip`, extract all files into one folder. The app interface is in Korean.
+
+## Use MicRack with Discord and games
+
+1. Open `MicRack.exe` and select your physical microphone under **입력** (Input). Turn on audio enhancements for that microphone in Windows.
+2. The first time you use each microphone, click **마이크 등록** (Register microphone). Approve the Windows User Account Control (UAC) prompt as an administrator. Check the microphone and the Windows account that will control the effects, then confirm.
+3. Check **마이크에 적용** (Apply to microphone). Choose **게임용 불러오기** (Gaming), **PC방용 불러오기** (PC café) or **음성 체인 불러오기** (Full voice chain). Press **시작** (Start) and keep MicRack running under the registered Windows account.
+4. In Discord or your game, select **the same microphone you chose in step 1**. Reopen apps that were using the microphone during registration. If the change still hasn’t taken effect, restart Windows. Setup won’t restart Windows automatically.
+
+**APO 대기 중** (Waiting for APO) means the original signal may still be transmitted, including during startup. **마이크 APO 처리 확인** confirms processing on at least one stream from this microphone. Check the input in your voice chat app before joining a call.
+
+Other apps using this microphone may also receive the processed audio. Apps that capture in RAW or exclusive mode or bypass Windows audio effects won’t receive MicRack’s processing.
+
+**Stopping processing or closing MicRack normally restores the original microphone signal.** If the app stops sending status updates, the original signal returns after about a second. To keep conversations private, mute the microphone itself.
+
+### Registration issues and removal
+
+- `MicRackSetup.exe` contains the `MicRackAPO.dll` resource. Register and remove the effect from the MicRack window. Setup stops if it detects a conflict with existing microphone effects such as SFX or LFX, leaving them intact. Windows permissions can prevent registration. Windows may also refuse to load the unsigned APO after registration.
+- At a PC café, check with the administrator before registering. If you don’t have permission, use the headphone preview below.
+- Registration persists after you close the app. To remove it, press **중지** (Stop), select the microphone, click **등록 해제** (Unregister) and confirm as an administrator. Reopen apps using the microphone and restart Windows if needed.
+
+## Preview in headphones
+
+1. Turn down your headphones and select a microphone under **입력**. For preview only, leave **마이크에 적용** unchecked and load a preset.
+2. In **헤드폰 모니터링** (Headphone monitoring), select your headphones under **기기** (Device). Choose **효과음 듣기** (Processed) and press **시작**. Monitoring defaults to **꺼짐** (Off) and **듣기 음량** (Monitor volume) starts at 25%.
+3. Switch between **원음 듣기** (Dry) and **효과음 듣기** as you speak. Monitor mode and volume affect only your headphones. You can turn monitoring off while keeping the microphone effects active.
+
+Disconnecting the microphone stops processing. The device list refreshes automatically. Reconnect the microphone, select it and press **시작**.
+
+## Presets and latency
+
+| Preset | Effects enabled by default | Delay added by effects at 48 kHz |
 |---|---|---|
 | Gaming | Gate → Limit | 0 ms |
 | PC café | Clean → Gate → Limit | About 10.7 ms |
-| Voice chain | Limit → Clean → Gate → Limit | About 10.7 ms |
+| Full voice chain | Limit → Clean → Gate → Limit | About 10.7 ms |
 
-Gaming reduces low-level sound between words and limits loud peaks. PC café adds suppression of steady noise such as fans. Nearby conversations and sudden keystrokes may still be audible. **음성 체인 불러오기** (Load voice chain) also loads pitch correction, echo and reverb with those three effects switched off. See the [guide to all six effects](EFFECTS.en.md).
+Gaming reduces noise between phrases and limits peaks. Try PC café for steady fan noise. Nearby voices and keystrokes may still come through. The full voice chain also includes Tune, Echo and Space, initially disabled. See [how to adjust all six effects](EFFECTS.en.md).
 
-## Route to Discord and in-game voice chat
+**출력 조절** (Output gain) starts at 0 dB and controls the final output and processed monitor signal. **효과 지연** (Effect latency) adds up the delays reported by enabled effects. **예상 듣기 지연** (Estimated monitor latency) estimates the delay in your headphones. It may omit hardware processing or wireless transmission time and does not measure when teammates hear you.
 
-1. If VB-CABLE is installed, press **중지** (Stop). Keep your physical headset mic under **입력**, choose **CABLE Input** under **송출**, then press **시작**.
-2. In Discord and your game, choose **CABLE Output** as the microphone. Keep playback on your headset. If words get cut off, try using noise suppression in just one place.
-3. If you hear your voice twice, turn off headset sidetone or mic monitoring in other apps. Selecting both ends of one cable as MicRack’s input and output creates a feedback loop.
+## How microphone processing works
 
-```text
-Headset mic ─┬─ Dry ───────────────────────┐
-             └─ VST → Output gain ─┬─ Wet ┴─ Monitor mode → Monitor volume → Headset
-                                   └─ CABLE Input → CABLE Output → Discord / Game
-```
+- **When you use only effects loaded by a preset button**, the APO processes microphone audio directly. This also works with microphones that lack WASAPI RAW support. On those devices you can monitor only the processed signal while applying effects to the microphone.
+- Adding any effect via **VST 파일** (VST file) or **VST3 폴더** (VST3 folder) moves the entire chain to `MicRack.exe`, even for a bundled plug-in. The app captures the microphone through WASAPI RAW and processes audio at 48 kHz. The APO feeds the result back into the same microphone stream. MicRack keeps VST plug-ins out of the Windows audio engine. The queue reserves 480 frames (10 ms) of headroom. Actual end-to-end latency can be longer. Late audio can cause brief silence.
+- **Without RAW support**, uncheck **마이크에 적용** and use headphone preview to try external VST effects or compare dry and processed audio.
 
-**At a PC café**, use only software and devices allowed by the venue. Without a virtual device, you can still preview effects on headphones. Selecting the physical mic directly in a game sends that mic’s signal. Leave any driver installation to the administrator. Before leaving, restore your previous game and Discord inputs and close MicRack.
+The native preset path runs at the capture stream’s sample rate. The APO reports the current processing delay. When using external VSTs it includes their reported delay and the queue reserve. The app’s monitoring estimate excludes the external queue, since headphones receive audio before the queue.
 
-MicRack leaves Windows defaults unchanged and installs no drivers. The project’s own virtual mic driver is an unsigned development build. Losing the monitoring output alone leaves voice chat running if the mic and send device stay connected. Unplugging a USB headset that also provides the mic stops processing. After reconnecting, press **중지 → 새로 고침** (Stop → Refresh) and reselect the device.
+### Add VST effects
 
-## How much delay will I hear?
+Press **중지**. Use **VST 파일** to open a Windows x64 VST2 DLL or a single VST3 file. For a bundle, use **VST3 폴더** to select one folder ending in `.vst3`. Examples include `MicRack-LowCut.dll` (80 Hz low-cut filter) and `MicRack-Gain.vst3` (50% gain).
 
-- **효과 지연** (Effect latency) sums the delays reported by enabled plug-ins at 48 kHz. Gaming adds zero fixed effect latency. Your mic, Windows buffers and headphones still introduce delay.
-- **예상 듣기 지연** (Estimated monitor latency) adds the age of a captured frame at headset submission to the playback time already queued. Processed monitoring also includes effect latency. A dash means timing is unavailable or monitoring is off.
-- Hardware processing and wireless transport may add further delay. The time to reach a teammate through a virtual cable, chat app and network is separate. MicRack reads third-party plug-in latency on load and start. Restart processing after changing a setting that affects latency.
-- If the delay distracts you, try Gaming or switch to Dry. You can also mute just your own monitoring during a match.
+Effects run from top to bottom. Press **설정 열기** (Open settings) for the plug-in editor or parameter sliders. **효과 끄기** (Disable effect) and **모든 효과 우회** (Bypass all) affect the microphone signal too. If a VST3 processing error silences the processed signal, disable the effect or stop processing and remove it.
 
-## Configure effects
-
-- Use **VST 파일** for a 64-bit VST2 DLL or a single VST3 file. For a bundle, use **VST3 폴더** (VST3 folder) and select the individual folder ending in `.vst3`. If a VST3 module contains multiple effects, MicRack opens the first compatible one.
-- Select an effect and press **설정 열기** (Open settings) to open its editor. If the effect has no editor, use the slider to adjust its exposed parameters. The example low-cut filter starts at 80 Hz and the gain effect starts at 50%.
-- Effects run from top to bottom in **효과 순서** (Effect order). Press **중지** before adding effects, removing them with **목록에서 제거** (Remove), or reordering them with **위로** (Up) and **아래로** (Down).
-- **모든 효과 우회** (Bypass all) and **효과 끄기** (Disable effect) also affect the outgoing signal. **출력 조절** (Output gain) starts at −12 dB and applies to the outgoing signal and processed monitor audio. Only the monitor volume applies to the raw monitor signal.
-- If a VST3 effect reports a processing error, MicRack silences the processed output. Disable the effect or stop processing and remove it. Plug-ins run inside the app, so load only files you trust.
-
-## Compatibility and testing
-
-MicRack processes 32-bit floating-point audio at 48 kHz in WASAPI shared mode. It supports mono and stereo audio effects. Virtual instruments, MIDI, 32-bit DLLs and external sidechains are unsupported. Closing the window stops processing and discards settings. MicRack does not register a system-wide audio processing object (APO).
-
-The app is an unsigned preview. Builds and signal processing tests ran on macOS. Windows hardware latency, sound quality, real PC café noise, specific game inputs and commercial plug-in compatibility still need testing.
+MicRack supports mono and stereo effects that process 32-bit floating-point audio. It does not support 32-bit DLLs, virtual instruments, MIDI or external sidechains. Plug-ins run inside the app, so load only files you trust.
 
 ## Build from source
 
-### Build the app and plug-ins on Windows
+### Windows x64
 
-Set up [Zig 0.16.0](https://ziglang.org/download/) and confirm the version with `zig version`. In the source directory, open Command Prompt (`cmd.exe`) and run these commands in order.
+Set up [Zig 0.16.0](https://ziglang.org/download/) and run this command in Command Prompt (`cmd.exe`) from the root of the source tree.
 
 ```bat
-if not exist build mkdir build
-zig rc /c 65001 /y /fo build/micrack.res src/micrack.rc
-zig c++ -target x86_64-windows-gnu -std=c++17 -Isrc -O2 -s -DUNICODE -D_UNICODE -DNOMINMAX -municode -Wl,--subsystem,windows src/main.cpp build/micrack.res -lole32 -lcomdlg32 -luuid -lcomctl32 -lavrt -luser32 -lgdi32 -o build/MicRack.exe
-zig c++ -target x86_64-windows-gnu -std=c++17 -Isrc -O2 -s -shared src/lowcut.cpp -o build/MicRack-LowCut.dll
-zig c++ -target x86_64-windows-gnu -std=c++17 -Isrc -O2 -s -shared src/vst3_gain.cpp -o build/MicRack-Gain.vst3
-call plugins\build.cmd
+build.cmd
 ```
 
-The `build` folder now contains the app, both examples and all six effects in both formats. To build just the six effects, run only `plugins\build.cmd`. These commands do not install a driver.
+The output goes into `build`. Use `plugins\build.cmd` to build only the six effects. The optional in-process test below checks the APO’s COM interfaces, audio formats and bypass behavior without registration or a microphone.
 
-### Test and cross-compile the Windows package on macOS
+```bat
+build\apo_windows.exe build\MicRackAPO.dll
+```
 
-You’ll need Xcode Command Line Tools (a C++17 compiler, `make` and `objdump`), Zig 0.16.0, Python 3, `zip` and `unzip`.
+### Test and cross-compile on macOS
+
+You’ll need Xcode Command Line Tools (C++17, `make`, `objdump`), Zig 0.16.0, Python 3, `zip` and `unzip`.
 
 ```sh
-make test
-make package
+make all
 ```
 
-`make test` checks plug-in loading, signal processing, monitoring and virtual audio transport. `make package` cross-compiles the app and plug-ins, then checks the contents and binary formats in `dist/MicRack-win-x64.zip`. Use `make effects` for the FX-only ZIP, or `make -B all` to rebuild and rerun all app checks.
+`make all` tests plug-in loading, signal processing, monitoring, APO and VST preset output equivalence, and fallback to the original signal. It simulates registration, removal and conflicts. It also cross-compiles for Windows x64 and checks the contents and binary formats in `dist/MicRack-win-x64.zip` and `dist/MicRack-FX-win-x64.zip`. Use `make windows` to build only the Windows binaries.
 
-The separate virtual microphone build also requires LLVM 21 and LLD 21. Read the [driver development guide](https://github.com/0xarkstar/micrack/blob/main/driver/README.en.md) before running `make driver`.
+Registration and microphone capture on Windows, headset latency, input in Discord and games, and commercial plug-in compatibility remain unverified.
 
 ## Contributing and licensing
 
-When reporting a problem, include the Windows version, audio devices, plug-in names and versions, steps to reproduce and what happened. Keep personal recordings and commercial plug-in binaries out of reports. Include a test or reproduction steps with code changes.
+When reporting a problem, include your Windows version, microphone model, preset or plug-in name and version, steps to reproduce and what happened. Omit personal recordings and commercial plug-in binaries. Include a test or reproduction steps with code changes.
 
-The MicRack app, examples, plug-ins and driver source are available under the [MIT License](LICENSE). The VST3 interface declarations in `src/vst3_abi.hpp` are covered by Steinberg’s MIT license. The app package includes both notices in `LICENSE` and `VST3-LICENSE.txt`. VB-CABLE and third-party plug-ins are distributed separately under their providers’ terms.
+The MicRack app, APO, setup tool, examples and plug-ins are available under the [MIT License](LICENSE). The VST3 interface declarations in `src/vst3_abi.hpp` are covered by Steinberg’s MIT license. Both ZIPs include `LICENSE` and `VST3-LICENSE.txt`.

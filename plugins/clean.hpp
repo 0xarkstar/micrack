@@ -26,6 +26,8 @@ public:
         std::fill_n(input, n, Complex{});
         std::fill_n(output, n, Complex{});
         std::fill_n(bins, half + 1, Bin{});
+        if (tablesFor == n) return;
+        tablesFor = n;
         constexpr double pi = 3.141592653589793;
         for (int i = 0; i < n; ++i) {
             window[i] = float(std::sin(pi * (i + .5) / n));
@@ -54,7 +56,7 @@ private:
     struct Bin {
         float noise = 0, level = 0, gain = 1;
     };
-    int n = 512, half = 256, voiceEnd = 0, hissEnd = 0, pos = 0, hold = 0;
+    int n = 512, half = 256, voiceEnd = 0, hissEnd = 0, pos = 0, hold = 0, tablesFor = 0;
     float hopsPerMs = 0, gate = 1, bass = 0, fundamental = 0, attackRef = 1;
     Complex input[size], output[size], spectrum[size], roots[size / 2];
     float window[size], power[size / 2 + 1];

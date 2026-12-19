@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <cwchar>
 #include <shobjidl.h>
+#include <shellapi.h>
 
 namespace {
 using namespace mic;
@@ -13,7 +14,10 @@ class App {
     Rack rack;
     Stream stream{rack};
     Editor editor;
-    std::vector<Device> inputs, outputs, headphones;
+    std::vector<Device> inputs, headphones;
+    ComPtr<IMMDeviceEnumerator> deviceSource;
+    ComPtr<DeviceEvents> changes;
+    HANDLE setupProcess = nullptr;
 
     LRESULT send(int control, UINT msg, WPARAM w = 0, LPARAM l = 0) const {
         return SendDlgItemMessageW(window, control, msg, w, l);
@@ -33,13 +37,12 @@ class App {
     int selection() const { return static_cast<int>(send(EFFECTS, LB_GETCURSEL)); }
     int chosen(int id) const { return static_cast<int>(send(id, CB_GETCURSEL)); }
 
-    static bool cableInput(const Device& device) {
-        return device.name.find(L"CABLE Input") != std::wstring::npos ||
-               device.name.find(L"VB-Audio Virtual Cable") != std::wstring::npos;
+    bool apply() const {
+        return IsDlgButtonChecked(window, APPLY_APO) == BST_CHECKED;
     }
 
     const Device* selectedDevice(int control) const {
-        const auto& items = control == INPUT_DEVICE ? inputs : control == OUTPUT_DEVICE ? outputs : headphones;
+        const auto& items = control == INPUT_DEVICE ? inputs : headphones;
         int i = chosen(control) - (control == INPUT_DEVICE ? 0 : 1);
         return i >= 0 && i < static_cast<int>(items.size()) ? &items[i] : nullptr;
     }
@@ -71,25 +74,40 @@ class App {
     void controls() {
         bool live = stream.active();
         const auto* in = selectedDevice(INPUT_DEVICE);
-        const auto* out = selectedDevice(OUTPUT_DEVICE);
         const auto* hp = selectedDevice(HEADPHONES);
-        bool duplicate = out && hp && out->id == hp->id;
-        bool loop = in && out && ((in->micrack && out->micrack) ||
-                    (in->name.find(L"CABLE Output") != std::wstring::npos && cableInput(*out)));
-        bool canStart = in && (out || (hp && stream.monitorMode != MonitorMode::off)) && !duplicate && !loop;
-        for (int id : {INPUT_DEVICE, OUTPUT_DEVICE, HEADPHONES, REFRESH_DEVICES, ADD_EFFECT,
+        bool applying = in && in->owned && apply();
+        bool post = applying && !in->raw;
+        if (post && stream.monitorMode == MonitorMode::dry) {
+            send(LISTEN_MODE, CB_SETCURSEL, 2);
+            stream.monitorMode = MonitorMode::wet;
+        }
+        bool unsupported = post && micapo::plan(rack).route == micapo::Route::stream;
+        bool canStart = in && !setupProcess && !unsupported &&
+            (applying || (hp && stream.monitorMode != MonitorMode::off));
+        for (int id : {INPUT_DEVICE, HEADPHONES, REFRESH_DEVICES, ADD_EFFECT,
                        ADD_BUNDLE, LOAD_VOICE, LOAD_GAME, LOAD_CAFE})
-            enable(id, !live);
+            enable(id, !live && !setupProcess);
+        enable(APPLY_APO, !live && !setupProcess && in && in->owned);
+        enable(SETUP_APO, !live && !setupProcess && in && in->guid != GUID_NULL);
+        label(SETUP_APO, in && in->registered ? L"등록 해제" : L"마이크 등록");
         enable(LISTEN_MODE, hp != nullptr);
         enable(LISTEN_GAIN, hp != nullptr);
         monitorStatus();
-        if (out && out->micrack)
-            label(ROUTE_HINT, L"디스코드·게임 입력에서 마이크 (MicRack Audio)를 선택하세요.");
-        else if (!out)
-            label(ROUTE_HINT, L"나만 듣는 모드입니다. 음성 채팅 송출에는 가상 장치가 필요합니다.");
-        else if (cableInput(*out))
-            label(ROUTE_HINT, L"디스코드·게임 입력에서 CABLE Output을 선택하세요.");
-        else label(ROUTE_HINT, L"선택한 장치로 직접 재생합니다. 처음에는 음량을 낮추세요.");
+        if (setupProcess)
+            label(ROUTE_HINT, L"마이크 설정 중입니다. 관리자 확인 창을 확인하세요.");
+        else if (!in)
+            label(ROUTE_HINT, L"연결된 마이크를 선택하세요.");
+        else if (in->guid == GUID_NULL)
+            label(ROUTE_HINT, L"마이크 ID를 확인할 수 없어 미리 듣기만 가능합니다.");
+        else if (in->registered && !in->owned)
+            label(ROUTE_HINT, L"다른 계정에 등록된 마이크입니다. 관리자에게 문의하세요.");
+        else if (!in->registered)
+            label(ROUTE_HINT, L"음성 채팅에 적용하려면 이 마이크를 한 번 등록하세요. 관리자 권한 필요");
+        else if (!applying)
+            label(ROUTE_HINT, L"미리 듣기만 합니다. 음성 채팅에는 효과가 적용되지 않습니다.");
+        else if (post)
+            label(ROUTE_HINT, L"RAW 미지원  ·  내장 프리셋과 효과음 듣기만 지원합니다.");
+        else label(ROUTE_HINT, L"디스코드나 게임에서 위와 같은 마이크를 입력으로 선택하세요.");
         int index = selection(), count = static_cast<int>(rack.plugins.size());
         bool selected = index >= 0 && index < count;
         enable(EDIT_EFFECT, selected);
@@ -101,44 +119,74 @@ class App {
         enable(RUN_AUDIO, live || canStart);
         label(RUN_AUDIO, live ? L"중지" : L"시작");
         if (!live) {
-            if (inputs.empty() || outputs.empty())
-                label(STATUS_LINE, L"장치를 연결한 뒤 새로 고침을 누르세요.");
-            else if (loop) label(STATUS_LINE, L"되먹임이 생깁니다. 실제 마이크를 입력으로 선택하세요.");
-            else if (duplicate) label(STATUS_LINE, L"송출과 듣기 기기가 같습니다. 듣기만 할 때는 송출 안 함을 선택하세요.");
+            if (setupProcess) label(STATUS_LINE, L"마이크 등록 상태를 확인하는 중입니다.");
             else if (!in) label(STATUS_LINE, L"입력 마이크를 선택하세요.");
-            else if (!canStart) label(STATUS_LINE, L"송출 장치를 선택하거나 헤드폰 모니터링을 켜세요.");
-            else label(STATUS_LINE, L"준비됨  ·  48 kHz  ·  시작을 눌러 소리를 연결하세요.");
+            else if (unsupported) label(STATUS_LINE, L"외부 VST에는 RAW 입력이 필요합니다. 미리 듣기는 가능합니다.");
+            else if (!canStart) label(STATUS_LINE, L"마이크에 적용하거나 헤드폰에서 듣기를 켜세요.");
+            else if (applying) label(STATUS_LINE, L"시작을 누르고 디스코드나 게임에서 같은 마이크를 여세요.");
+            else label(STATUS_LINE, L"미리 듣기 준비 완료  ·  처음에는 듣기 음량을 낮추세요.");
         }
     }
 
-    void refresh() {
-        for (int control : {INPUT_DEVICE, OUTPUT_DEVICE, HEADPHONES}) {
-            auto& items = control == INPUT_DEVICE ? inputs : control == OUTPUT_DEVICE ? outputs : headphones;
+    void chooseMic() {
+        auto* in = selectedDevice(INPUT_DEVICE);
+        CheckDlgButton(window, APPLY_APO, in && in->owned ? BST_CHECKED : BST_UNCHECKED);
+    }
+
+    void setup() {
+        const auto* in = selectedDevice(INPUT_DEVICE);
+        if (setupProcess || stream.active() || !in) return;
+        wchar_t path[32768]{}, guid[39]{}, sid[192]{};
+        DWORD len = GetModuleFileNameW(nullptr, path, 32768);
+        if (!len || len >= 32768 || !micapo::guidText(in->guid, guid) || !micapo::currentUser(sid)) {
+            error(L"설치 도구 경로 또는 마이크와 사용자 ID를 확인하지 못했습니다.");
+            return;
+        }
+        auto exe = vst3::Path(path).parent_path() / L"MicRackSetup.exe";
+        std::wstring args = in->registered ? std::wstring(L"/remove ") + guid :
+                            std::wstring(L"/install ") + guid + L" " + sid;
+        SHELLEXECUTEINFOW launch{ };
+        launch.cbSize = sizeof(launch);
+        launch.hwnd = window;
+        launch.lpVerb = L"runas";
+        launch.lpFile = exe.c_str();
+        launch.lpParameters = args.c_str();
+        launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        launch.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&launch)) {
+            DWORD code = GetLastError();
+            if (code != ERROR_CANCELLED)
+                error(L"앱 폴더의 MicRackSetup.exe와 관리자 권한을 확인하세요.", HRESULT_FROM_WIN32(code));
+            return;
+        }
+        setupProcess = launch.hProcess;
+        controls();
+    }
+
+    void refresh(bool afterSetup = false) {
+        bool wasApplied = apply();
+        for (int control : {INPUT_DEVICE, HEADPHONES}) {
+            auto& items = control == INPUT_DEVICE ? inputs : headphones;
             auto* old = selectedDevice(control);
             std::wstring previous = old ? old->id : L"";
             bool initial = send(control, CB_GETCOUNT) == 0;
+            bool previousOwner = old && old->owned;
             send(control, CB_RESETCONTENT);
+            HRESULT hr = devices(control == INPUT_DEVICE ? eCapture : eRender, items);
+            if (FAILED(hr)) error(L"오디오 장치 목록을 읽지 못했습니다.", hr);
             if (control == HEADPHONES) {
-                items.clear();
-                // Keep raw monitoring out of the microphone of a call or stream.
-                for (auto& device : outputs)
-                    if (!device.micrack && !cableInput(device)) items.push_back(device);
-            } else {
-                HRESULT hr = devices(control == INPUT_DEVICE ? eCapture : eRender, items);
-                if (FAILED(hr)) error(L"오디오 장치 목록을 읽지 못했습니다.", hr);
-            }
-            if (control != INPUT_DEVICE) {
-                const wchar_t* empty = control == OUTPUT_DEVICE ? L"송출 안 함  ·  모니터링만" : L"기기 선택 안 함";
-                send(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(empty));
+                send(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"기기 선택 안 함"));
                 send(control, CB_SETCURSEL, 0);
             }
             for (auto& device : items) {
-                const wchar_t* name = control == OUTPUT_DEVICE && device.micrack
-                    ? L"MicRack 가상 마이크" : device.name.c_str();
-                LRESULT row = send(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-                bool prefer = initial && ((control == OUTPUT_DEVICE && device.micrack) ||
-                    (control == INPUT_DEVICE && !device.micrack && items.size() == 1));
+                LRESULT row = send(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(device.name.c_str()));
+                bool prefer = initial && control == INPUT_DEVICE && (device.preferred || items.size() == 1);
                 if (device.id == previous || prefer) send(control, CB_SETCURSEL, row);
+            }
+            if (control == INPUT_DEVICE) {
+                chooseMic();
+                if (!wasApplied && previousOwner && !afterSetup)
+                    CheckDlgButton(window, APPLY_APO, BST_UNCHECKED);
             }
         }
         if (!selectedDevice(HEADPHONES)) {
@@ -252,15 +300,16 @@ class App {
             hr = stream.stop();
         } else {
             auto* in = selectedDevice(INPUT_DEVICE);
-            auto* out = selectedDevice(OUTPUT_DEVICE);
             auto* hp = selectedDevice(HEADPHONES);
             if (!in || !IsWindowEnabled(GetDlgItem(window, RUN_AUDIO))) return;
-            hr = stream.start(in->id, out ? out->id : L"", hp ? hp->id : L"");
+            hr = stream.start(*in, apply(), hp ? hp->id : L"");
             if (SUCCEEDED(hr)) label(STATUS_LINE, L"장치 연결 중…");
         }
         controls();
         if (FAILED(hr)) {
-            if (hr == E_ACCESSDENIED) error(L"Windows 개인정보 설정에서 데스크톱 앱의 마이크 사용을 허용하세요.", hr);
+            if (hr == HRESULT_FROM_WIN32(ERROR_BUSY)) error(L"다른 MicRack 창에서 이 마이크를 사용 중입니다.");
+            else if (hr == AUDCLNT_E_RAW_MODE_UNSUPPORTED) error(L"RAW 캡처를 시작할 수 없습니다. 미리 듣기로 확인하세요.", hr);
+            else if (hr == E_ACCESSDENIED) error(L"Windows 개인정보 설정에서 데스크톱 앱의 마이크 사용을 허용하세요.", hr);
             else error(L"장치 연결을 확인하고 새로 고침 후 다시 시작하세요.", hr);
         }
     }
@@ -271,20 +320,35 @@ class App {
     }
 
     void tick() {
+        if (setupProcess && WaitForSingleObject(setupProcess, 0) == WAIT_OBJECT_0) {
+            DWORD code = 1;
+            GetExitCodeProcess(setupProcess, &code);
+            CloseHandle(setupProcess);
+            setupProcess = nullptr;
+            refresh(code == 0);
+        }
         if (stream.ended()) toggle();
+        if (!stream.active() && !setupProcess && changes && changes->changed.exchange(false)) refresh();
         float peak = rack.outputPeak.load();
         meter(INPUT_METER, rack.inputPeak);
         meter(OUTPUT_METER, peak);
         if (!stream.ready) return;
+        auto state = stream.update();
         monitorStatus();
-        if (rack.failed()) label(STATUS_LINE, L"VST3 처리 오류로 무음입니다. 해당 효과를 꺼 주세요.");
+        if (state == Stream::State::waiting)
+            label(STATUS_LINE, L"APO 대기 중  ·  원음이 전달될 수 있습니다. 마이크와 향상 기능을 확인하세요.");
+        else if (rack.failed()) label(STATUS_LINE, L"VST3 오류로 효과음이 무음입니다. 원음이 전달될 수 있습니다.");
         else if (FAILED(stream.monitorResult.load()))
-            label(STATUS_LINE, L"헤드폰 연결이 끊겼습니다. 송출은 유지됩니다.");
+            label(STATUS_LINE, state == Stream::State::preview ? L"헤드폰 연결이 끊겼습니다." :
+                  L"헤드폰 연결이 끊겼습니다. 마이크 효과는 유지됩니다.");
+        else if (state == Stream::State::silent)
+            label(STATUS_LINE, L"APO 연결됨  ·  입력 신호 또는 처리된 소리를 기다리는 중입니다.");
         else if (peak > 1) label(STATUS_LINE, L"출력이 너무 큽니다. 출력 음량을 낮추세요.");
         else {
-            auto status = std::wstring(L"처리 중  ·  48 kHz  ·  ") +
-                          (rack.dry ? L"효과 우회" : L"효과 " + std::to_wstring(rack.plugins.size()) + L"개");
-            if (stream.gaps) status += L"  ·  버퍼 누락 " + std::to_wstring(stream.gaps.load());
+            auto status = std::wstring(state == Stream::State::preview ? L"미리 듣기" : L"마이크 APO 처리 확인") +
+                          (rack.dry ? L"  ·  효과 우회" : L"  ·  효과 " + std::to_wstring(rack.plugins.size()) + L"개");
+            auto gaps = stream.gaps.load() + stream.underruns;
+            if (gaps) status += L"  ·  누락 " + std::to_wstring(gaps);
             if (stream.monitorGaps) status += L"  ·  듣기 누락 " + std::to_wstring(stream.monitorGaps.load());
             label(STATUS_LINE, status.c_str());
         }
@@ -297,9 +361,12 @@ class App {
             controls();
             return;
         }
-        if (id == INPUT_DEVICE || id == OUTPUT_DEVICE || id == HEADPHONES || id == EFFECTS) {
+        if (id == APPLY_APO) { controls(); return; }
+        if (id == SETUP_APO) { setup(); return; }
+        if (id == INPUT_DEVICE || id == HEADPHONES || id == EFFECTS) {
             if (id == EFFECTS && action == LBN_DBLCLK) id = EDIT_EFFECT;
             else {
+                if (id == INPUT_DEVICE && action == CBN_SELCHANGE) chooseMic();
                 if (id == HEADPHONES && action == CBN_SELCHANGE) {
                     send(LISTEN_MODE, CB_SETCURSEL, 0);
                     stream.monitorMode = MonitorMode::off;
@@ -355,7 +422,12 @@ class App {
             SetWindowLongPtrW(hwnd, DWLP_USER, l);
             app->window = hwnd;
             app->send(GAIN, TBM_SETRANGE, TRUE, MAKELPARAM(0, 60));
-            app->gain(-12);
+            app->gain(0);
+            if (SUCCEEDED(enumerator(app->deviceSource.GetAddressOf()))) {
+                app->changes.Attach(new (std::nothrow) DeviceEvents());
+                if (app->changes && FAILED(app->deviceSource->RegisterEndpointNotificationCallback(app->changes.Get())))
+                    app->changes.Reset();
+            }
             for (auto text : {L"꺼짐", L"원음 듣기", L"효과음 듣기"})
                 app->send(LISTEN_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
             app->send(LISTEN_MODE, CB_SETCURSEL, 0);
@@ -384,6 +456,8 @@ class App {
         case WM_TIMER: app->tick(); return TRUE;
         case WM_CLOSE:
             KillTimer(hwnd, 1);
+            if (app->changes) app->deviceSource->UnregisterEndpointNotificationCallback(app->changes.Get());
+            if (app->setupProcess) CloseHandle(app->setupProcess);
             app->stream.stop();
             app->editor.close();
             DestroyWindow(hwnd);

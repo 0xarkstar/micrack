@@ -1,12 +1,16 @@
 #pragma once
 
 #include "monitor.hpp"
+#include "plan.hpp"
+#include "section.hpp"
+#include <initguid.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <avrt.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <wrl/client.h>
+#include <propkey.h>
 #include <cwchar>
 #include <new>
 #include <string>
@@ -16,7 +20,13 @@ using Microsoft::WRL::ComPtr;
 
 struct Device {
     std::wstring id, name;
-    bool micrack = false;
+    GUID guid{};
+    bool raw = false, preferred = false, registered = false, owned = false;
+    void registration() {
+        wchar_t key[39]{}, sid[192]{}, user[192]{};
+        registered = micapo::guidText(guid, key) && micapo::registeredUser(key, sid);
+        owned = registered && micapo::currentUser(user) && !std::wcscmp(sid, user);
+    }
 };
 
 inline HRESULT enumerator(IMMDeviceEnumerator** result) {
@@ -29,6 +39,15 @@ inline HRESULT devices(EDataFlow direction, std::vector<Device>& items) {
     ComPtr<IMMDeviceEnumerator> source;
     HRESULT hr = enumerator(source.GetAddressOf());
     if (FAILED(hr)) return hr;
+    ComPtr<IMMDevice> communications;
+    std::wstring preferred;
+    LPWSTR defaultId;
+    if (direction == eCapture &&
+        SUCCEEDED(source->GetDefaultAudioEndpoint(eCapture, eCommunications, &communications)) &&
+        SUCCEEDED(communications->GetId(&defaultId))) {
+        preferred = defaultId;
+        CoTaskMemFree(defaultId);
+    }
     ComPtr<IMMDeviceCollection> list;
     hr = source->EnumAudioEndpoints(direction, DEVICE_STATE_ACTIVE, &list);
     if (FAILED(hr)) return hr;
@@ -47,21 +66,51 @@ inline HRESULT devices(EDataFlow direction, std::vector<Device>& items) {
             if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) &&
                 name.vt == VT_LPWSTR && name.pwszVal) {
                 item.name = name.pwszVal;
-                item.micrack = item.name == L"MicRack Audio" ||
-                               item.name.find(L"(MicRack Audio)") != std::wstring::npos;
             }
             PropVariantClear(&name);
-            PROPVARIANT adapter{};
-            if (SUCCEEDED(props->GetValue(PKEY_DeviceInterface_FriendlyName, &adapter)) &&
-                adapter.vt == VT_LPWSTR && adapter.pwszVal &&
-                std::wcscmp(adapter.pwszVal, L"MicRack Audio") == 0)
-                item.micrack = true;
-            PropVariantClear(&adapter);
+            if (direction == eCapture) {
+                PROPVARIANT key{}, raw{};
+                if (SUCCEEDED(props->GetValue(PKEY_AudioEndpoint_GUID, &key)) &&
+                    key.vt == VT_LPWSTR && key.pwszVal && key.pwszVal[0] == L'{')
+                    IIDFromString(key.pwszVal, &item.guid);
+                PropVariantClear(&key);
+                item.raw = SUCCEEDED(props->GetValue(PKEY_Devices_AudioDevice_RawProcessingSupported, &raw))
+                           && raw.vt == VT_BOOL && raw.boolVal == VARIANT_TRUE;
+                PropVariantClear(&raw);
+                item.preferred = item.id == preferred;
+                item.registration();
+            }
         }
         items.push_back(std::move(item));
     }
     return S_OK;
 }
+
+// Windows calls these on its own threads. Enumerate only on the UI thread.
+class DeviceEvents final : public IMMNotificationClient {
+    std::atomic<ULONG> refs{1};
+public:
+    std::atomic<bool> changed{false};
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (id != __uuidof(IUnknown) && id != __uuidof(IMMNotificationClient)) return E_NOINTERFACE;
+        *out = static_cast<IMMNotificationClient*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG n = --refs;
+        if (!n) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { changed = true; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { changed = true; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { changed = true; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { changed = true; return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
 
 // A removed endpoint may never signal its next packet. Wake the same wait
 // as the audio events, even if capture and playback both stop at once.
@@ -112,13 +161,21 @@ struct Endpoint {
         if (event) CloseHandle(event);
     }
 
-    HRESULT open(IMMDeviceEnumerator* source, const std::wstring& id) {
+    HRESULT open(IMMDeviceEnumerator* source, const std::wstring& id, bool raw = false) {
         ComPtr<IMMDevice> device;
         HRESULT hr = source->GetDevice(id.c_str(), &device);
         if (FAILED(hr)) return hr;
         hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                               reinterpret_cast<void**>(client.GetAddressOf()));
         if (FAILED(hr)) return hr;
+        if (raw) {
+            ComPtr<IAudioClient2> client2;
+            hr = client.As(&client2);
+            if (FAILED(hr)) return hr;
+            AudioClientProperties props{sizeof(props), FALSE, AudioCategory_Other, AUDCLNT_STREAMOPTIONS_RAW};
+            hr = client2->SetClientProperties(&props);
+            if (FAILED(hr)) return hr;
+        }
         WAVEFORMATEX* mix = nullptr;
         hr = client->GetMixFormat(&mix);
         if (FAILED(hr)) return hr;
@@ -198,7 +255,17 @@ struct Playback : Endpoint {
 class Stream {
     Rack& rack;
     HANDLE worker = nullptr, monitorWorker = nullptr, quit = nullptr;
-    std::wstring inputId, outputId, monitorId;
+    std::wstring inputId, monitorId;
+    GUID endpoint{};
+    bool applied = false, raw = false, external = false;
+    HANDLE owner = nullptr;
+    micapo::Section section;
+    std::atomic<micapo::Channel*> channel{nullptr};
+    uint64_t session = 0, nextProbe = 0;
+    struct Sink {
+        micapo::Writer writer;
+        void push(Stereo frame) { writer.push({frame.left, frame.right}); }
+    };
     std::unique_ptr<MonitorQueue> monitor;
     LARGE_INTEGER qpcFrequency{};
     HRESULT result = S_OK;
@@ -218,8 +285,7 @@ class Stream {
         return hr;
     }
 
-    // When sending, isolate the headphone driver (including setup and
-    // teardown) on its own worker. Headphones alone use the main worker.
+    // A headphone failure must never interrupt capture for a call.
     HRESULT pumpMonitor() {
         ComPtr<IMMDeviceEnumerator> source;
         HRESULT hr = enumerator(source.GetAddressOf());
@@ -246,75 +312,62 @@ class Stream {
         HRESULT hr = enumerator(source.GetAddressOf());
         if (FAILED(hr)) return hr;
         Endpoint input;
-        Playback output;
-        bool monitorOnly = outputId.empty();
-        hr = input.open(source.Get(), inputId);
-        if (FAILED(hr)) return hr;
-        hr = output.open(source.Get(), monitorOnly ? monitorId : outputId);
+        hr = input.open(source.Get(), inputId, raw);
         if (FAILED(hr)) return hr;
         ComPtr<IAudioCaptureClient> capture;
         hr = input.client->GetService(IID_PPV_ARGS(capture.GetAddressOf()));
         if (FAILED(hr)) return hr;
-        AudioQueue queue(output.period);
         hr = input.start();
         if (FAILED(hr)) return hr;
-        hr = output.start();
-        if (FAILED(hr)) return hr;
 
-        if (monitorOnly) monitorResult = S_OK;
+        // Without RAW this shared capture already contains the stream APO.
+        // Do not send it back or process it with the same effects twice.
+        Rack passthrough;
+        const bool post = applied && !raw;
+        Rack& preview = post ? passthrough : rack;
+        Sink sink;
         ready = true;
         bool captured = false;
-        HANDLE events[] = {quit, input.lost->event, output.lost->event, output.event, input.event};
+        HANDLE events[] = {quit, input.lost->event, input.event};
         for (;;) {
-            DWORD wake = WaitForMultipleObjects(5, events, FALSE, INFINITE);
+            DWORD wake = WaitForMultipleObjects(3, events, FALSE, INFINITE);
             if (wake == WAIT_OBJECT_0) return S_OK;
             if (wake == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
-            if (wake == WAIT_OBJECT_0 + 1 || wake == WAIT_OBJECT_0 + 2)
-                return AUDCLNT_E_DEVICE_INVALIDATED;
-
-            // Drain capture first, including when the two events arrive together.
-            UINT32 frames;
-            while (true) {
+            if (wake == WAIT_OBJECT_0 + 1) return AUDCLNT_E_DEVICE_INVALIDATED;
+            for (;;) {
+                UINT32 frames;
                 hr = capture->GetNextPacketSize(&frames);
                 if (FAILED(hr)) return hr;
                 if (!frames) break;
                 DWORD flags;
                 BYTE* data;
-                UINT64 packet100ns = 0;
-                hr = capture->GetBuffer(&data, &frames, &flags, nullptr, monitor ? &packet100ns : nullptr);
+                UINT64 stamp = 0;
+                hr = capture->GetBuffer(&data, &frames, &flags, nullptr, monitor ? &stamp : nullptr);
                 if (FAILED(hr)) return hr;
                 if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
-                if (captured && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) {
-                    if (monitorOnly) ++monitor->gaps;
-                    else ++queue.gaps;
-                }
+                if (captured && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++gaps;
                 captured = true;
+                if (flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR | AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))
+                    stamp = 0;
                 const float* samples = flags & AUDCLNT_BUFFERFLAGS_SILENT
                     ? nullptr : reinterpret_cast<float*>(data);
+                if (external && raw) sink.writer.begin(channel.load(), session);
                 if (monitorResult == S_OK) {
                     bool enabled = monitorMode != MonitorMode::off && monitorGain > 0;
-                    if (flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR | AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))
-                        packet100ns = 0;
-                    if (!monitor->process(rack, samples, input.channels, frames, monitorOnly ? nullptr : &queue,
-                                          enabled, packet100ns))
+                    if (!monitor->processTo(preview, samples, input.channels, frames, &sink, enabled, stamp))
                         monitorDelayUs = 0;
                 } else {
-                    rack.process(samples, input.channels, frames, queue);
+                    preview.process(samples, input.channels, frames, sink);
                 }
+                if (post) {
+                    rack.inputPeak = passthrough.inputPeak.load();
+                    rack.outputPeak = passthrough.outputPeak.load();
+                }
+                if (external && raw) sink.writer.commit(GetTickCount64());
                 hr = capture->ReleaseBuffer(frames);
                 if (FAILED(hr)) return hr;
                 if (WaitForSingleObject(quit, 0) == WAIT_OBJECT_0) return S_OK;
             }
-            if (wake != WAIT_OBJECT_0 + 3) continue;
-            if (monitorOnly) {
-                hr = playMonitor(output);
-            } else {
-                hr = output.play([&](float* out, unsigned channels, unsigned count) {
-                    queue.read(out, channels, count);
-                });
-                gaps = queue.gaps;
-            }
-            if (FAILED(hr)) return hr;
         }
     }
 
@@ -330,8 +383,9 @@ class Stream {
             CoUninitialize();
         }
         stream.monitorDelayUs = 0;
-        if (monitoring || stream.outputId.empty()) stream.monitorResult = FAILED(hr) ? hr : S_FALSE;
+        if (monitoring) stream.monitorResult = FAILED(hr) ? hr : S_FALSE;
         if (!monitoring) {
+            stream.ready = false;
             stream.result = hr;
             SetEvent(stream.quit);
         }
@@ -351,11 +405,48 @@ public:
     bool active() const { return worker != nullptr; }
     bool ended() const { return active() && WaitForSingleObject(worker, 0) == WAIT_OBJECT_0; }
 
-    HRESULT start(const std::wstring& in, const std::wstring& out, const std::wstring& headphones = L"") {
+    enum class State { preview, waiting, silent, running };
+    uint64_t underruns = 0;
+    State update() {
+        if (!applied) return State::preview;
+        auto now = GetTickCount64();
+        if (!section.get() && now >= nextProbe) {
+            nextProbe = now + 350;
+            if (section.open(endpoint, false)) section.get()->stop();
+        }
+        auto* ch = section.get();
+        if (!ch) return State::waiting;
+        ch->publish(micapo::plan(rack), session, now);
+        channel.store(ch);
+        underruns = ch->underruns.load();
+        auto recent = [now](uint64_t t) { return t && (now <= t || now - t < 500); };
+        if (!recent(ch->heard.load())) return State::waiting;
+        return recent(ch->received.load()) ? State::running : State::silent;
+    }
+
+    HRESULT start(const Device& in, bool apply, const std::wstring& headphones) {
         if (active()) return E_UNEXPECTED;
-        if (out.empty() && headphones.empty()) return E_INVALIDARG;
-        inputId = in;
-        outputId = out;
+        if ((!apply && headphones.empty()) || (apply && !in.owned)) return E_INVALIDARG;
+        inputId = in.id;
+        endpoint = in.guid;
+        applied = apply;
+        raw = applied && in.raw;
+        external = applied && micapo::plan(rack).route == micapo::Route::stream;
+        if (external && !raw) return AUDCLNT_E_RAW_MODE_UNSUPPORTED;
+        if (applied) {
+            wchar_t key[39]{};
+            if (!micapo::guidText(endpoint, key)) return E_INVALIDARG;
+            auto name = std::wstring(L"Global\\MicRack.Writer.") + key;
+            owner = CreateMutexW(nullptr, FALSE, name.c_str());
+            if (!owner) return HRESULT_FROM_WIN32(GetLastError());
+            if (GetLastError() == ERROR_ALREADY_EXISTS) {
+                CloseHandle(owner);
+                owner = nullptr;
+                return HRESULT_FROM_WIN32(ERROR_BUSY);
+            }
+        }
+        session = (GetTickCount64() << 32) | GetCurrentProcessId();
+        nextProbe = underruns = 0;
         result = S_OK;
         gaps = 0;
         ready = false;
@@ -363,39 +454,36 @@ public:
         monitorGaps = 0;
         monitorDelayUs = 0;
         if (!headphones.empty()) {
-            if (headphones == out) {
-                monitorResult = E_INVALIDARG;
-            } else {
-                monitorId = headphones;
-                monitor.reset(new (std::nothrow) MonitorQueue());
-                if (!monitor) {
-                    monitorResult = E_OUTOFMEMORY;
-                    if (out.empty()) return E_OUTOFMEMORY;
-                }
+            monitorId = headphones;
+            monitor.reset(new (std::nothrow) MonitorQueue());
+            if (!monitor) {
+                monitorResult = E_OUTOFMEMORY;
+                if (!applied) return E_OUTOFMEMORY;
             }
         }
         if (monitor && !QueryPerformanceFrequency(&qpcFrequency)) qpcFrequency.QuadPart = 0;
         quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!quit) {
+        if (quit) {
+            rack.activate(true);
+            worker = CreateThread(nullptr, 0, threadMain<false>, this, 0, nullptr);
+        }
+        if (!worker) {
             HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+            if (quit) {
+                rack.activate(false);
+                CloseHandle(quit);
+                quit = nullptr;
+            }
+            if (owner) CloseHandle(owner);
+            owner = nullptr;
             monitor.reset();
             return hr;
         }
-        rack.activate(true);
-        worker = CreateThread(nullptr, 0, threadMain<false>, this, 0, nullptr);
-        if (worker) {
-            if (monitor && !out.empty()) {
-                monitorWorker = CreateThread(nullptr, 0, threadMain<true>, this, 0, nullptr);
-                if (!monitorWorker) monitorResult = HRESULT_FROM_WIN32(GetLastError());
-            }
-            return S_OK;
+        if (monitor) {
+            monitorWorker = CreateThread(nullptr, 0, threadMain<true>, this, 0, nullptr);
+            if (!monitorWorker) monitorResult = HRESULT_FROM_WIN32(GetLastError());
         }
-        HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
-        rack.activate(false);
-        monitor.reset();
-        CloseHandle(quit);
-        quit = nullptr;
-        return hr;
+        return S_OK;
     }
 
     HRESULT stop() {
@@ -408,6 +496,11 @@ public:
             monitorWorker = nullptr;
         }
         monitor.reset();
+        channel.store(nullptr);
+        if (section.get()) section.get()->stop();
+        section.close();
+        if (owner) CloseHandle(owner);
+        owner = nullptr;
         CloseHandle(worker);
         CloseHandle(quit);
         worker = quit = nullptr;

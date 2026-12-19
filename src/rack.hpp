@@ -67,6 +67,7 @@ class Plugin {
 
 public:
     std::atomic<bool> bypass{false};
+    unsigned presetId = 0;
 #ifdef _WIN32
     std::wstring name;
     static constexpr UINT resizeMessage = WM_APP + 1;
@@ -125,6 +126,7 @@ public:
     }
 
     vst3::Effect* vst3Effect() const { return modern.get(); }
+    int32_t vst2Id() const { return effect ? effect->id : 0; }
     uint32_t latencySamples() const { return delay; }
     bool failed() const { return modern && modern->failed; }
     bool hasEditor() const {

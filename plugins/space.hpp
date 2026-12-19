@@ -22,7 +22,7 @@ template<int maxMs>
 struct StereoDelay {
     static constexpr int length = maxRate * maxMs / 1000 + 1;
     float l[length], r[length];
-    int pos, from, to, remaining, duration;
+    int pos, from, to, remaining, duration, filled;
     double rate;
     float step;
 
@@ -30,9 +30,8 @@ struct StereoDelay {
         rate = std::clamp(sampleRate, 8000., double(maxRate));
         duration = int(rate * .015);
         step = 1.f / duration;
-        pos = from = to = remaining = 0;
-        std::fill_n(l, length, 0.f);
-        std::fill_n(r, length, 0.f);
+        // Reset in constant time. Never read taps from before this reset.
+        pos = from = to = remaining = filled = 0;
     }
 
     int samples(float ms) const noexcept {
@@ -51,19 +50,20 @@ struct StereoDelay {
             remaining = duration;
         }
         int i = index(to);
-        left = l[i];
-        right = r[i];
+        left = to <= filled ? l[i] : 0.f;
+        right = to <= filled ? r[i] : 0.f;
         if (remaining) {
             float blend = remaining-- * step;
             int old = index(from);
-            left += blend * (l[old] - left);
-            right += blend * (r[old] - right);
+            left += blend * ((from <= filled ? l[old] : 0.f) - left);
+            right += blend * ((from <= filled ? r[old] : 0.f) - right);
         }
     }
 
     void write(float left, float right) noexcept {
         l[pos] = quiet(left);
         r[pos] = quiet(right);
+        if (filled < length) ++filled;
         if (++pos == length) pos = 0;
     }
 };

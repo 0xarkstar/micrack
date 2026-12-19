@@ -17,8 +17,8 @@ class MonitorQueue {
     std::atomic<bool> overrun{false};
     AudioClock clock;
 
-    struct Split {
-        AudioQueue* send;
+    template<class Target> struct Split {
+        Target* send;
         Frame* data;
         uint64_t index;
         const float* input;
@@ -48,6 +48,12 @@ public:
     // Rack reads (but never modifies) the capture buffer.
     bool process(Rack& rack, const float* input, unsigned channels, unsigned frames,
                  AudioQueue* send, bool enabled = true, uint64_t packet100ns = 0) {
+        return processTo(rack, input, channels, frames, send, enabled, packet100ns);
+    }
+
+    template<class Target>
+    bool processTo(Rack& rack, const float* input, unsigned channels, unsigned frames,
+                   Target* send, bool enabled, uint64_t packet100ns) {
         auto start = written.load(std::memory_order_relaxed);
         auto used = start - consumed.load(std::memory_order_acquire);
         bool fits = frames <= capacity - used;
@@ -57,7 +63,7 @@ public:
         if (!enabled) mutedThrough.store(fits ? start + frames : start, std::memory_order_release);
         else if (!fits) overrun.store(true, std::memory_order_release);
         if (packet100ns > INT64_MAX) packet100ns = 0;
-        Split split{send, fits && enabled ? data : nullptr, start, input, channels, packet100ns};
+        Split<Target> split{send, fits && enabled ? data : nullptr, start, input, channels, packet100ns};
         rack.process(input, channels, frames, split);
         if (fits) written.store(start + frames, std::memory_order_release);
         return fits && enabled;

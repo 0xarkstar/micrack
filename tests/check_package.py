@@ -12,7 +12,7 @@ def check(condition, message):
         raise ValueError(message)
 
 
-def pe(data, dll):
+def pe(data, dll, main=False):
     offset = struct.unpack_from("<I", data, 60)[0]
     check(data[:2] == b"MZ" and data[offset:offset+4] == b"PE\0\0", "Missing PE signature")
     machine, = struct.unpack_from("<H", data, offset + 4)
@@ -23,12 +23,14 @@ def pe(data, dll):
     if not dll:
         subsystem, = struct.unpack_from("<H", data, offset + 24 + 68)
         check(subsystem == 2, "Expected a Windows GUI application")
-        for label in ("입력", "효과 순서", "설정 열기", "시작", "VST3 폴더", "헤드폰 모니터링", "듣기 음량",
+    if main:
+        for label in ("마이크에 적용", "마이크 등록", "입력", "효과 순서", "설정 열기", "시작", "VST3 폴더", "헤드폰 모니터링", "듣기 음량",
                       "음성 체인 불러오기", "게임용 불러오기", "PC방용 불러오기", "예상 듣기 지연"):
             check(label.encode("utf-16-le") in data, f"Missing resource {label}")
 
 
 app, effect, modern = "MicRack.exe", "MicRack-LowCut.dll", "MicRack-Gain.vst3"
+setup = "MicRackSetup.exe"
 license_name = "VST3-LICENSE.txt"
 effects_only = sys.argv[2:] == ["--effects"]
 documents = ["EFFECTS.md", "EFFECTS.en.md", "LICENSE"]
@@ -36,17 +38,34 @@ effects = ["Limit", "Clean", "Gate", "Tune", "Echo", "Space"]
 binaries = [f"MicRack-{fx}.{suffix}" for fx in effects for suffix in ("dll", "vst3")]
 if not effects_only:
     binaries += [effect, modern]
-    documents += ["README.md", "README.en.md"]
+    documents += ["README.md", "README.en.md", "media/MicRack-ko.jpg", "media/MicRack-en.jpg"]
 with zipfile.ZipFile(sys.argv[1]) as package:
     wanted = [*binaries, *documents, license_name]
     if not effects_only:
-        wanted.append(app)
+        wanted.extend([app, setup])
     check(sorted(package.namelist()) == sorted(wanted), "Unexpected package contents")
     for name in wanted:
         path = Path(name) if name in documents else Path("build") / name
         check(package.read(name) == path.read_bytes(), f"Stale file {name}")
     if not effects_only:
-        pe(package.read(app), False)
+        pe(package.read(app), False, main=True)
+        installer = package.read(setup)
+        pe(installer, False)
+        apo = Path("build/MicRackAPO.dll").read_bytes()
+        pe(apo, True)
+        check(installer.count(apo) == 1, "APO missing from setup or stale")
+        exports = subprocess.check_output(["objdump", "-p", "build/MicRackAPO.dll"], text=True)
+        for symbol in ("DllGetClassObject", "DllCanUnloadNow"):
+            check(symbol in exports, f"APO missing {symbol}")
+        for readme, lang in (("README.md", "ko"), ("README.en.md", "en")):
+            page = package.read(readme).decode("utf-8")
+            cover = f"media/MicRack-{lang}.jpg"
+            video = Path(f"media/MicRack-{lang}.mp4")
+            check(f"]({cover})" in page and cover in wanted, f"Missing cover in {readme}")
+            check(f"/main/{video.as_posix()})" in page and video.is_file(), f"Missing video in {readme}")
+            with video.open("rb") as stream:
+                check(stream.read(8)[4:] == b"ftyp", f"Invalid MP4 {lang}")
+        print("PASS: x64 capture APO exports and exact embedded setup payload")
     for name in binaries:
         pe(package.read(name), True)
         exports = subprocess.check_output(["objdump", "-p", "build/" + name], text=True)
