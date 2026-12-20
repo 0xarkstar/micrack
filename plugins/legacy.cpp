@@ -104,8 +104,10 @@ intptr_t dispatch(vst::Effect* fx, int32_t op, int32_t i, intptr_t value, void* 
             if (value) self.prepare(self.rate);
             return 1;
         case vst::blockSize:
-        case vst::start:
-        case vst::stop: return 1;
+        case vst::start: return 1;
+        case vst::stop:
+            if constexpr (std::is_same_v<Engine, RNNoise>) self.prepare(self.rate);
+            return 1;
         case vst::paramName:
         case vst::paramUnit:
         case vst::paramDisplay:

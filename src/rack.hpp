@@ -30,6 +30,10 @@ class Plugin {
     vst::Effect* effect = nullptr;
     std::unique_ptr<vst3::Effect> modern;
     bool running = false;
+    // Stable MicRack RNNoise VST2 and VST3 identifiers, also when the
+    // user opens the effect manually outside a preset.
+    static constexpr int32_t denoiser = 0x4d52524e;
+    static constexpr vst3::ID denoiserClass{0xF06344C8, 0x04E742CC, 0x9151C2B6, denoiser};
     // Query plug-ins on the control thread at load/start, never while processing.
     uint32_t delay = 0;
 
@@ -68,6 +72,8 @@ class Plugin {
 public:
     std::atomic<bool> bypass{false};
     unsigned presetId = 0;
+    bool resetOnBypass = false;
+    bool suspended = false;
 #ifdef _WIN32
     std::wstring name;
     static constexpr UINT resizeMessage = WM_APP + 1;
@@ -98,7 +104,10 @@ public:
         if (vst3::matches(path)) {
             modern = std::make_unique<vst3::Effect>();
             auto result = modern->load(path, rate, block);
-            if (result == Error::ok) delay = modern->latencySamples();
+            if (result == Error::ok) {
+                delay = modern->latencySamples();
+                resetOnBypass = denoiserClass.is(modern->classId.data);
+            }
             return result;
         }
 #ifdef _WIN32
@@ -121,6 +130,11 @@ public:
             return Error::format;
         call(vst::sampleRate, 0, 0, nullptr, rate);
         call(vst::blockSize, 0, block);
+        if (effect->id == denoiser) {
+            char product[128]{};
+            call(vst::product, 0, 0, product);
+            resetOnBypass = std::strncmp(product,"MicRack RNNoise",sizeof(product)) == 0;
+        }
         delay = std::max(0, effect->latency);
         return Error::ok;
     }
@@ -146,7 +160,17 @@ public:
         else effect->set(effect, index, value);
     }
 
+    // Only the packaged denoiser opts into this protocol. Its start/stop
+    // handlers can discard pending frames without calling host or OS APIs.
+    void suspend(bool pause) {
+        if (pause == suspended) return;
+        if (modern) modern->setProcessing(!pause);
+        else call(pause ? vst::stop : vst::start);
+        suspended = pause;
+    }
+
     void activate(bool enable) {
+        suspended = false;
         if (modern) {
             modern->activate(enable);
             if (enable && !failed()) delay = modern->latencySamples();
@@ -227,7 +251,12 @@ struct Rack {
             }
             bool bypassAll = dry.load(), mute = false;
             for (auto& fx : plugins) {
-                if (bypassAll || fx->bypass.load()) {
+                bool skip = bypassAll || fx->bypass.load();
+                if (fx->resetOnBypass) {
+                    fx->suspend(skip || !input);
+                    if (fx->suspended) continue;
+                }
+                if (skip) {
                     // Advance filters and delays without storing the bypassed mic signal.
                     float zeros[2][block]{};
                     float* silent[] = {zeros[0], zeros[1]};

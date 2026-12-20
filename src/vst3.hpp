@@ -426,12 +426,13 @@ public:
             if (module.factory->getClassInfo(i, &info) != ok ||
                 std::strncmp(info.category, audioClass, sizeof(info.category)) != 0) continue;
             status = loadClass(info.cid, rate, block);
-            if (status == Error::ok) return status;
+            if (status == Error::ok) { classId = info.cid; return status; }
             unloadClass();
         }
         return status;
     }
 
+    ID classId{};
     View* createView() {
         auto* view = controller ? controller->createView("editor") : nullptr;
         if (view && view->isPlatformTypeSupported("HWND") != ok) {
@@ -478,6 +479,9 @@ public:
             component->setActive(false);
         }
         active = enable;
+    }
+    void setProcessing(bool enable) {
+        if (active && processor->setProcessing(enable) != ok) failed = true;
     }
     void run(float** in, float** out, int n) {
         std::fill_n(out[0], n, 0.f);

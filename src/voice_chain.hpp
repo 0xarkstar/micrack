@@ -21,7 +21,8 @@ inline constexpr std::initializer_list<VoiceSlot> gameChain{
     {micapo::VoiceFx::gate, "Gate", false}, {micapo::VoiceFx::limit, "Limit", false}
 };
 inline constexpr std::initializer_list<VoiceSlot> cafeChain{
-    {micapo::VoiceFx::clean, "Clean", false}, {micapo::VoiceFx::gate, "Gate", false}, {micapo::VoiceFx::limit, "Limit", false}
+    {micapo::VoiceFx::limit, "Limit", false}, {micapo::VoiceFx::rnnoise, "RNNoise", false},
+    {micapo::VoiceFx::gate, "Gate", false}, {micapo::VoiceFx::limit, "Limit", false}
 };
 inline constexpr std::initializer_list<VoiceSlot> voiceChain{
     {micapo::VoiceFx::limit, "Limit", false}, {micapo::VoiceFx::clean, "Clean", false}, {micapo::VoiceFx::gate, "Gate", false},
@@ -41,11 +42,19 @@ vst3::Path loadVoiceChain(Rack& rack, Resolve resolve, VoicePreset preset = Voic
         // Match the plug-in's layout with the DSP compiled into the APO.
         constexpr int counts[] = {0, std::size(rackfx::Limit::params), std::size(rackfx::Clean::params),
             std::size(rackfx::Gate::params), std::size(rackfx::Tune::params),
-            std::size(rackfx::Echo::params), std::size(rackfx::Space::params)};
+            std::size(rackfx::Echo::params), std::size(rackfx::Space::params),
+            std::size(rackfx::RNNoise::params)};
         int32_t expected = 0x4d520000 | (slot.effect[0] << 8) | slot.effect[1];
         if (fx->count() != counts[static_cast<unsigned>(slot.id)] ||
             (!fx->vst3Effect() && fx->vst2Id() != expected)) return path;
         fx->presetId = static_cast<unsigned>(slot.id);
+        if (preset == VoicePreset::cafe) {
+            // Give quiet headset speech 10 dB before detection. Leave the
+            // final limiter at its independent -6 dB / -1 dB defaults.
+            if (next.empty()) fx->set(0, rackfx::Limit::params[0].normalized(-11.f));
+            if (slot.id == micapo::VoiceFx::rnnoise)
+                fx->set(0, rackfx::RNNoise::params[0].normalized(.60f));
+        }
         fx->bypass = slot.bypass;
 #ifdef _WIN32
         fx->name = path.filename().wstring();

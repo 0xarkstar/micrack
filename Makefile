@@ -9,19 +9,25 @@ MODULES = build/lowcut.dylib build/non_plugin.dylib build/unsupported.dylib buil
 APP = build/MicRack.exe
 SETUP = build/MicRackSetup.exe
 APO = build/MicRackAPO.dll
-COVERS = media/MicRack-ko.jpg media/MicRack-en.jpg
+APP_DOCS = media/MicRack-ko.jpg media/MicRack-en.jpg media/CREDITS.md BENCHMARKS.md
 DLL = build/MicRack-LowCut.dll
 VST3 = build/MicRack-Gain.vst3
 VST3_MODULES = build/MicRack-Gain-test.vst3 build/non_plugin.dylib build/vst3_fault.vst3
 BUNDLE = dist/MicRack-win-x64.zip
 
-FX_NAMES = Limit Clean Gate Tune Echo Space
-FX_HEADERS = plugins/model.hpp plugins/params.hpp plugins/dynamics.hpp plugins/clean.hpp plugins/tune.hpp plugins/space.hpp
+FX_NAMES = Limit Clean Gate Tune Echo Space RNNoise
+FX_HEADERS = plugins/model.hpp plugins/rnnoise.hpp plugins/params.hpp plugins/dynamics.hpp plugins/clean.hpp plugins/tune.hpp plugins/space.hpp
 FX2 = $(foreach fx,$(FX_NAMES),build/MicRack-$(fx).dll)
 FX3 = $(foreach fx,$(FX_NAMES),build/MicRack-$(fx).vst3)
 FX_TEST = $(foreach fx,$(FX_NAMES),build/native-$(fx).dylib build/native-$(fx).vst3)
-FX_CHECKS = build/dynamics_test build/clean_test build/tune_test build/space_test
-FX_DOCS = EFFECTS.md EFFECTS.en.md
+FX_CHECKS = build/dynamics_test build/rnnoise_test build/clean_test build/tune_test build/space_test
+FX_DOCS = EFFECTS.md EFFECTS.en.md third_party/rnnoise/RNNOISE-LICENSE.txt
+RN = third_party/rnnoise
+RN_FLAGS = -O2 -std=c99 -fvisibility=hidden -DDISABLE_DEBUG_FLOAT -I$(RN)/include -I$(RN)/src
+RN_C = $(wildcard $(RN)/src/*.c)
+RN_H = $(wildcard $(RN)/src/*.h $(RN)/include/*.h $(RN)/src/x86/*.h)
+RN_MAC = $(patsubst $(RN)/src/%.c,build/rn-%.o,$(RN_C))
+RN_WIN = $(patsubst $(RN)/src/%.c,build/rn-%.obj,$(RN_C))
 FX_BUNDLE = dist/MicRack-FX-win-x64.zip
 
 .PHONY: all test windows package effects test-effects
@@ -30,6 +36,15 @@ all: test package
 build dist:
 	mkdir -p $@
 
+build/rn-%.o: $(RN)/src/%.c $(RN_H) | build
+	$(CC) $(RN_FLAGS) -fsanitize=undefined -fno-sanitize-recover=all -c $< -o $@
+
+build/rn-%.obj: $(RN)/src/%.c $(RN_H) | build
+	$(ZIG) cc -target x86_64-windows-gnu $(RN_FLAGS) -c $< -o $@
+
+build/rnnoise_test build/apo_test build/native-RNNoise.dylib build/native-RNNoise.vst3: $(RN_MAC)
+$(APO) build/MicRack-RNNoise.dll build/MicRack-RNNoise.vst3: $(RN_WIN)
+build/rnnoise_test: plugins/rnnoise.hpp plugins/params.hpp
 build/lowcut.dylib: src/lowcut.cpp src/vst2.hpp | build
 	$(CXX) $(TEST) -dynamiclib $< -o $@
 
@@ -37,7 +52,7 @@ build/%.dylib: tests/%.cpp src/vst2.hpp | build
 	$(CXX) $(TEST) -dynamiclib $< -o $@
 
 build/%_test: tests/%_test.cpp $(HEADERS) | build
-	$(CXX) $(TEST) $< -o $@
+	$(CXX) $(TEST) $< $(filter %.o,$^) -o $@
 
 build/MicRack-Gain-test.vst3: src/vst3_gain.cpp src/vst3_abi.hpp | build
 	$(CXX) $(TEST) -dynamiclib $< -o $@
@@ -50,15 +65,16 @@ $(APP) build/suite_test: $(FX_HEADERS)
 build/apo_test: apo/plan.hpp apo/processor.hpp $(FX_HEADERS)
 
 build/native-%.dylib: plugins/legacy.cpp src/vst2.hpp $(FX_HEADERS) | build
-	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< -o $@
+	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< $(filter %.o,$^) -o $@
 
 build/native-%.vst3: plugins/modern.cpp src/vst3_abi.hpp $(FX_HEADERS) | build
-	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< -o $@
+	$(CXX) $(TEST) -fvisibility=hidden -dynamiclib -DMR_EFFECT=$* $< $(filter %.o,$^) -o $@
 
 $(FX_CHECKS): $(FX_HEADERS)
 
 test-effects: $(FX_CHECKS) build/suite_test $(FX_TEST)
 	build/dynamics_test
+	build/rnnoise_test
 	build/clean_test
 	build/tune_test
 	build/space_test
@@ -77,7 +93,7 @@ build/micrack.res: src/micrack.rc src/resource.h | build
 	$(ZIG) rc /c 65001 /y /fo $@ $<
 
 $(APO): apo/effect.cpp apo/abi.hpp apo/receiver.hpp apo/processor.hpp apo/section.hpp apo/channel.hpp $(FX_HEADERS) | build
-	$(WIN) -shared $< -lole32 -luuid -ladvapi32 -o $@
+	$(WIN) -shared $< $(filter %.obj,$^) -lole32 -luuid -ladvapi32 -o $@
 
 build/MicRackSetup.res: $(APO)
 	cd build && echo '101 RCDATA "MicRackAPO.dll"' > MicRackSetup.rc && $(ZIG) rc /y /fo MicRackSetup.res MicRackSetup.rc
@@ -101,10 +117,10 @@ build/VST3-LICENSE.txt: src/vst3_abi.hpp | build
 	sed -n '/^MIT License$$/,/^SOFTWARE\.$$/p' $< > $@
 
 build/MicRack-%.dll: plugins/legacy.cpp src/vst2.hpp $(FX_HEADERS) | build
-	$(WIN) -DMR_EFFECT=$* -shared $< -luser32 -lgdi32 -lcomctl32 -o $@
+	$(WIN) -DMR_EFFECT=$* -shared $< $(filter %.obj,$^) -luser32 -lgdi32 -lcomctl32 -o $@
 
 build/MicRack-%.vst3: plugins/modern.cpp src/vst3_abi.hpp $(FX_HEADERS) | build
-	$(WIN) -DMR_EFFECT=$* -shared $< -o $@
+	$(WIN) -DMR_EFFECT=$* -shared $< $(filter %.obj,$^) -o $@
 
 windows: $(APP) $(SETUP) build/apo_windows.exe $(DLL) $(VST3) $(FX2) $(FX3)
 
@@ -112,8 +128,8 @@ effects: $(FX2) $(FX3) $(FX_DOCS) LICENSE build/VST3-LICENSE.txt | dist
 	zip -q -j -X $(FX_BUNDLE) $(FX2) $(FX3) $(FX_DOCS) LICENSE build/VST3-LICENSE.txt
 	python3 tests/check_package.py $(FX_BUNDLE) --effects
 
-package: windows effects $(COVERS) README.md README.en.md LICENSE build/VST3-LICENSE.txt | dist
+package: windows effects $(APP_DOCS) README.md README.en.md LICENSE build/VST3-LICENSE.txt | dist
 	zip -q -j -X $(BUNDLE) $(APP) $(SETUP) $(DLL) $(VST3) $(FX2) $(FX3) $(FX_DOCS) build/VST3-LICENSE.txt README.md README.en.md LICENSE
-	zip -q -X $(BUNDLE) $(COVERS)
+	zip -q -X $(BUNDLE) $(APP_DOCS)
 	unzip -t $(BUNDLE)
 	python3 tests/check_package.py $(BUNDLE)

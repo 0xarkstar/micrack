@@ -1,6 +1,7 @@
 #pragma once
 
 #include "clean.hpp"
+#include "rnnoise.hpp"
 #include "dynamics.hpp"
 #include "space.hpp"
 #include "tune.hpp"

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rnnoise.hpp"
 #include <atomic>
 #include <algorithm>
 #include <cmath>
@@ -10,7 +11,7 @@ namespace micapo {
 
 // Fixed layout shared between x64 processes, one writer and one reader per
 // capture stream. No addresses, handles, file names or executable data here.
-enum class VoiceFx : uint32_t { empty, limit, clean, gate, tune, echo, space };
+enum class VoiceFx : uint32_t { empty, limit, clean, gate, tune, echo, space, rnnoise };
 enum class Route : uint32_t { local = 1, stream = 2 };
 struct Slot {
     VoiceFx id = VoiceFx::empty;
@@ -33,16 +34,18 @@ struct Program {
             if (s.bypass) continue;
             if (s.id == VoiceFx::clean) frames += hz > 60000 ? 1024 : 512;
             if (s.id == VoiceFx::tune) frames += (hz * 14 + 500) / 1000;
+            if (s.id == VoiceFx::rnnoise) frames += rackfx::RNNoise::latencyAt(hz);
         }
         return (frames * 10000000 + hz/2) / hz;
     }
     bool valid() const noexcept {
         if (!(gain >= 0 && gain <= 4) || (route != Route::local && route != Route::stream))
             return false;
-        unsigned seen[7]{};
+        constexpr unsigned count = static_cast<unsigned>(VoiceFx::rnnoise) + 1;
+        unsigned seen[count]{};
         for (const auto& s : slot) {
             auto n = static_cast<unsigned>(s.id);
-            if (n > 6 || s.bypass > 1) return false;
+            if (n >= count || s.bypass > 1) return false;
             if (n && ++seen[n] > (s.id == VoiceFx::limit ? 2u : 1u)) return false;
             for (float v : s.values) if (!(v >= 0 && v <= 1)) return false;
         }

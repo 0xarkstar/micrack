@@ -35,11 +35,14 @@ setup = "MicRackSetup.exe"
 license_name = "VST3-LICENSE.txt"
 effects_only = sys.argv[2:] == ["--effects"]
 documents = ["EFFECTS.md", "EFFECTS.en.md", "LICENSE"]
-effects = ["Limit", "Clean", "Gate", "Tune", "Echo", "Space"]
+rn_license = "RNNOISE-LICENSE.txt"
+documents.append(rn_license)
+effects = ["Limit", "Clean", "Gate", "Tune", "Echo", "Space", "RNNoise"]
 binaries = [f"MicRack-{fx}.{suffix}" for fx in effects for suffix in ("dll", "vst3")]
 if not effects_only:
     binaries += [effect, modern]
-    documents += ["README.md", "README.en.md", "media/MicRack-ko.jpg", "media/MicRack-en.jpg"]
+    documents += ["README.md", "README.en.md", "BENCHMARKS.md", "media/CREDITS.md",
+                  "media/MicRack-ko.jpg", "media/MicRack-en.jpg"]
 with zipfile.ZipFile(sys.argv[1]) as package:
     wanted = [*binaries, *documents, license_name]
     if not effects_only:
@@ -47,6 +50,9 @@ with zipfile.ZipFile(sys.argv[1]) as package:
     check(sorted(package.namelist()) == sorted(wanted), "Unexpected package contents")
     for name in wanted:
         path = Path(name) if name in documents else Path("build") / name
+        if name == rn_license:
+            path = Path("third_party/rnnoise") / name
+            check((path.parent / "COPYING").read_bytes() in package.read(name), "Missing RNNoise license")
         check(package.read(name) == path.read_bytes(), f"Stale file {name}")
     if not effects_only:
         pe(package.read(app), False, main=True)

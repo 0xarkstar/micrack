@@ -24,6 +24,10 @@ static void checkPreset(const fs::path& dir, bool modern, mic::VoicePreset prese
         };
         assert(mic::loadVoiceChain(rack, wrong, preset) == resolve("Limit"));
     }
+    if (preset == mic::VoicePreset::cafe) {
+        assert(rack.plugins.size() == 4);
+        rack.plugins[1]->set(0,0); // Don't gate the synthetic input as non-speech.
+    }
     if (all) for (auto& p : rack.plugins) p->bypass = false;
     rack.gain = .82f;
     rack.activate(true);
@@ -31,6 +35,11 @@ static void checkPreset(const fs::path& dir, bool modern, mic::VoicePreset prese
     auto processor = std::make_unique<Processor>();
     auto config = plan(rack);
     assert(config.route == Route::local);
+    if (preset == mic::VoicePreset::cafe) {
+        assert(config.slot[0].id == VoiceFx::limit && config.slot[1].id == VoiceFx::rnnoise);
+        assert(config.slot[2].id == VoiceFx::gate && config.slot[3].id == VoiceFx::limit);
+        assert(config.delay100ns(48000) == 300000);
+    }
     assert(config.delay100ns(48000) == (rack.latencySamples()*10000000 + 24000)/48000);
     shared->publish(config, 17, 200);
     float samples[1024], actual[1024];
@@ -41,6 +50,7 @@ static void checkPreset(const fs::path& dir, bool modern, mic::VoicePreset prese
             assert(std::abs(*p++ - s.right) < 1e-5f);
         }
     } compare;
+    float peak = 0;
     for (int block = 0; block < 150; ++block) {
         if (block == 10) {
             rack.plugins.back()->set(0, .65f);
@@ -54,11 +64,91 @@ static void checkPreset(const fs::path& dir, bool modern, mic::VoicePreset prese
         for (unsigned i = 0; i < frames * 2; ++i)
             samples[i] = actual[i] = .23f * std::sin((block * 512 + i) * .032);
         assert(processor->process(shared.get(), actual, actual, frames, 2, 48000, false, 200 + block));
+        if (block < 63) for (unsigned i = 0; i < frames * 2; ++i)
+            peak = std::max(peak, std::abs(actual[i]));
         compare.p = actual;
         rack.process(samples, 2, frames, compare);
     }
-    assert(shared->heard.load() == 349);
+    assert(peak > 1e-5f && shared->heard.load() == 349);
     rack.activate(false);
+}
+
+static void rnnoiseRouting(const fs::path& dir) {
+    auto ch = std::make_unique<Channel>();
+    auto processor = std::make_unique<Processor>();
+    Program p;
+    auto& s = p.slot[0];
+    s.id = VoiceFx::rnnoise;
+    assert(p.valid());
+    p.slot[1].id = VoiceFx::rnnoise;
+    assert(!p.valid());
+    p.slot[1].id = static_cast<VoiceFx>(unsigned(VoiceFx::rnnoise) + 1);
+    assert(!p.valid());
+    p.slot[1] = {};
+    for (unsigned hz : {8000,16000,22050,44100,48000,96000,192000}) {
+        unsigned lag = (hz*30 + 999)/1000;
+        assert(p.delay100ns(hz) == (uint64_t(lag)*10000000 + hz/2)/hz);
+        // Zero mix keeps the dry signal aligned to the neural path.
+        s.values[2] = 0;
+        ch->publish(p, 9, 100);
+        std::vector<float> audio(lag + 39);
+        audio[17] = .25f;
+        assert(processor->process(ch.get(),audio.data(),audio.data(),audio.size(),1,hz,false,101));
+        for (unsigned i = 0; i < audio.size(); ++i)
+            assert(audio[i] == (i == lag+17 ? .25f : 0.f));
+        // Run the wet path at the device rate with independent packet boundaries.
+        mic::Plugin legacy;
+        vst3::Effect modern;
+        assert(legacy.load((dir/"native-RNNoise.dylib").c_str()) == mic::Plugin::Error::ok);
+        assert(legacy.call(vst::sampleRate,0,0,nullptr,hz));
+        assert(modern.load(dir/"native-RNNoise.vst3",hz,512) == vst3::Error::ok);
+        s.values[2] = 1;
+        ch->publish(p, 10, 102);
+        for (int i=0; i<3; ++i) {
+            legacy.set(i,s.values[i]);
+            modern.set(i,s.values[i]);
+        }
+        legacy.activate(true);
+        modern.activate(true);
+        assert(legacy.latencySamples()==lag && modern.latencySamples()==lag);
+        float peak = 0;
+        for (unsigned pos=0; pos<3*lag; pos+=431) {
+            float x[431], y[431], a[431], b[431];
+            for (unsigned i=0; i<431; ++i) x[i]=.2f*std::sin(1100.*(pos+i)/hz);
+            assert(processor->process(ch.get(),x,y,431,1,hz,false,103));
+            float *input[]{x,x}, *output[]{a,b};
+            auto compare = [&](auto& plugin) {
+                plugin.run(input,output,431);
+                for (int i=0; i<431; ++i) {
+                    peak = std::max(peak,std::abs(y[i]));
+                    assert(std::abs(y[i]-.5f*(a[i]+b[i])) < 1e-5f);
+                }
+            };
+            compare(legacy);
+            compare(modern);
+        }
+        assert(!modern.failed && peak>1e-5f);
+        legacy.activate(false);
+        modern.activate(false);
+    }
+    // A switch shorter than the delay must never replay buffered speech.
+    s.values[2] = 0;
+    ch->publish(p, 9, 102);
+    for (bool bypass : {false,true}) {
+        float samples[1600]{};
+        samples[10] = .5f;
+        assert(processor->process(ch.get(),samples,samples,128,1,48000,false,102));
+        s.bypass = bypass;
+        assert(p.delay100ns(48000) == (bypass ? 0 : 300000));
+        ch->publish(p, 9, 103);
+        float one = .125f;
+        assert(processor->process(ch.get(),&one,&one,1,1,48000,!bypass,103) == bypass);
+        assert(one == (bypass ? .125f : 0.f));
+        s.bypass = false;
+        ch->publish(p, 9, 104);
+        assert(processor->process(ch.get(),samples,samples,1600,1,48000,false,104));
+        for (float x : samples) assert(x == 0);
+    }
 }
 
 static void controls() {
@@ -207,6 +297,7 @@ int main(int argc, char** argv) {
             checkPreset(argv[1], modern, preset, false);
         checkPreset(argv[1], modern, mic::VoicePreset::full, true);
     }
+    rnnoiseRouting(argv[1]);
     controls();
     streamed();
     externalPlugin(argv[1]);

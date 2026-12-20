@@ -81,6 +81,7 @@ class Processor {
     rackfx::Tune tune;
     rackfx::Echo echo;
     rackfx::Space space;
+    rackfx::RNNoise rnnoise;
     StreamReader stream;
     Program p{};
     unsigned rate = 0;
@@ -117,6 +118,7 @@ class Processor {
                     case VoiceFx::tune: run(tune,s,l,r,n); break;
                     case VoiceFx::echo: run(echo,s,l,r,n); break;
                     case VoiceFx::space: run(space,s,l,r,n); break;
+                    case VoiceFx::rnnoise: if (!s.bypass) run(rnnoise,s,l,r,n); break;
                     case VoiceFx::empty: break;
                 }
             }
@@ -140,6 +142,7 @@ class Processor {
                 case VoiceFx::tune: tune.reset(hz); break;
                 case VoiceFx::echo: echo.reset(hz); break;
                 case VoiceFx::space: space.reset(hz); break;
+                case VoiceFx::rnnoise: rnnoise.reset(hz); break;
                 case VoiceFx::empty: break;
             }
         }
@@ -147,7 +150,7 @@ class Processor {
         generation = gen;
     }
 public:
-    void prepare(unsigned hz) noexcept { clean.reset(hz); }
+    void prepare(unsigned hz) noexcept { clean.reset(hz); rnnoise.reset(hz); }
     void reset() noexcept { generation=updated=0; muted=false; }
     bool process(Channel* ch, const float* in, float* out, unsigned frames, unsigned channels,
                  unsigned hz, bool silent, uint64_t now) noexcept {
@@ -165,7 +168,12 @@ public:
         uint64_t gen = 0;
         if (ch->read(latest,gen,now)) {
             bool change = latest.route!=p.route || rate!=hz || gen!=generation;
-            for (int i=0; i<7; ++i) change |= latest.slot[i].id!=p.slot[i].id;
+            for (int i=0; i<7; ++i) {
+                change |= latest.slot[i].id!=p.slot[i].id;
+                // A short bypass must discard the entire buffered speech frame.
+                if (p.slot[i].id==VoiceFx::rnnoise && !p.slot[i].bypass && latest.slot[i].bypass)
+                    rnnoise.reset(hz);
+            }
             p=latest;
             if (change) {
                 start(hz,gen);

@@ -115,6 +115,9 @@ public:
     }
     Result setProcessing(uint8_t enabled) override {
         if (enabled && !active) return no;
+        if constexpr (std::is_same_v<rackfx::Engine, rackfx::RNNoise>) {
+            if (running && !enabled) fx.prepare(fx.rate);
+        }
         running = enabled;
         return ok;
     }

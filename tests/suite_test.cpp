@@ -7,9 +7,9 @@
 
 namespace fs = std::filesystem;
 using namespace mic;
-static constexpr const char* names[] = {"Limit", "Clean", "Gate", "Tune", "Echo", "Space"};
-static constexpr int counts[] = {3, 3, 6, 9, 4, 2};
-static constexpr unsigned delays[] = {0, 512, 0, 672, 0, 0};
+static constexpr const char* names[] = {"Limit", "Clean", "Gate", "Tune", "Echo", "Space", "RNNoise"};
+static constexpr int counts[] = {3, 3, 6, 9, 4, 2, 3};
+static constexpr unsigned delays[] = {0, 512, 0, 672, 0, 0, 1440};
 
 fs::path dir;
 fs::path resolve(const char* name, bool modern) {
@@ -105,7 +105,7 @@ void filterHost(int index) {
         float *in[] = {left, right}, *out[] = {a, b};
         float peak = 0;
         int pos = 0;
-        for (int n : {512, 512, 117}) {
+        for (int n : {512, 512, 512, 117}) {
             for (int i = 0; i < n; ++i) left[i] = .2f * std::sin(.035f * pos++);
             f.run(in, out, n);
             for (int i = 0; i < n; ++i) {
@@ -175,20 +175,53 @@ struct Peak {
     }
 };
 
+void manualDenoiser(bool modern) {
+    Rack rack;
+    auto fx = std::make_unique<Plugin>();
+    assert(fx->load(resolve("RNNoise",modern).c_str()) == Plugin::Error::ok);
+    fx->set(2,0);
+    rack.plugins.push_back(std::move(fx));
+    rack.activate(true);
+    struct Meter {
+        float peak=0;
+        void push(Stereo v) { peak=std::max(peak,std::abs(v.left)); }
+    } meter;
+    float input[1600]{};
+    for (bool muted : {false,true}) {
+        input[51]=.75f;
+        rack.process(input,1,128,meter);
+        input[51]=0;
+        rack.plugins[0]->bypass=!muted;
+        rack.process(muted?nullptr:input,1,1,meter);
+        rack.plugins[0]->bypass=false;
+        rack.process(input,1,1600,meter);
+        assert(meter.peak == 0);
+    }
+    rack.activate(false);
+}
+
 void headset(bool modern) {
+    manualDenoiser(modern);
     Rack rack;
     auto path = [&](const char* name) {return resolve(name, modern);};
     for (auto mode : {VoicePreset::game, VoicePreset::cafe}) {
         bool cafe = mode == VoicePreset::cafe;
         assert(loadVoiceChain(rack, path, mode).empty());
-        assert(rack.plugins.size() == (cafe ? 3u : 2u));
-        assert(rack.plugins[cafe ? 1 : 0]->count() == 6); // expander
-        unsigned delay = cafe ? 512 : 0;
+        assert(rack.plugins.size() == (cafe ? 4u : 2u));
+        assert(rack.plugins[cafe ? 2 : 0]->count() == 6); // expander
+        unsigned delay = cafe ? 1440 : 0;
+        if (cafe) {
+            assert(std::abs(rack.plugins[0]->get(0) - (1-11.f/42)) < 1e-5f);
+            assert(std::abs(rack.plugins[1]->get(0) - .60f) < 1e-5f);
+            assert(std::abs(rack.plugins[1]->get(1) - .30f) < 1e-5f);
+            assert(std::abs(rack.plugins[3]->get(0) - (1-6.f/42)) < 1e-5f);
+            rack.plugins[1]->set(2,0); // A dry, latency-aligned impulse.
+        }
         assert(rack.latencySamples() == delay);
         rack.activate(true);
         assert(rack.latencySamples() == delay);
         // The first output occurs at the declared delay even inside a packet.
-        float input[1200]{};
+        float input[1600]{};
         input[51] = .4f;
         struct Onset {
             int pos = 0, first = -1;
@@ -197,12 +230,20 @@ void headset(bool modern) {
                 ++pos;
             }
         } sink;
-        rack.process(input, 1, 1200, sink);
+        rack.process(input, 1, 1600, sink);
         assert(sink.first == int(51 + delay));
+        if (cafe) rack.process(input, 1, 128, sink); // Leave an impulse pending.
         rack.dry = true;
         assert(rack.latencySamples() == 0);
+        rack.process(input, 1, 1, sink);
         rack.dry = false;
-        rack.plugins.front()->bypass = true;
+        if (cafe) {
+            input[51] = 0;
+            sink = {};
+            rack.process(input, 1, 1600, sink);
+            assert(sink.first == -1);
+        }
+        rack.plugins[cafe ? 1 : 0]->bypass = true;
         assert(rack.latencySamples() == 0);
         rack.activate(false);
     }
@@ -248,7 +289,7 @@ int main(int argc, char** argv) {
 #endif
     assert(argc==2);
     dir=argv[1];
-    for(int i=0; i<6; ++i) {
+    for(unsigned i=0; i<std::size(names); ++i) {
         modernState(i);
         filterHost(i);
         compare(i);
